@@ -4,9 +4,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <chrono>
+#include <thread>
 #include "common/assert.h"
 #include "common/logging/log.h"
+#if defined(__has_include) && __has_include(<execinfo.h>)
 #include <execinfo.h>
+#define BB_HAVE_BACKTRACE 1
+#else
+#define BB_HAVE_BACKTRACE 0
+#endif
 #include <unistd.h>
 
 // bb-probe (probe.c): set while the port restarts itself through run.sh. The device fd is closed
@@ -20,16 +27,24 @@ void assert_fail_impl() {
         throw std::runtime_error("assertion failed");
     }
     if (&runtime_restarting && runtime_restarting) {
+#ifdef _WIN32
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::hours(1));
+        }
+#else
         for (;;) {
             pause();
         }
+#endif
     }
     std::fflush(stdout);
     // The calls that led here (module+offset: addr2line -e out/gpu/libbbgpu.so).
+#if BB_HAVE_BACKTRACE
     void* frames[48];
     const int depth = backtrace(frames, 48);
     std::fputs("Assertion call stack:\n", stderr);
     backtrace_symbols_fd(frames, depth, STDERR_FILENO);
+#endif
     std::fputs("STOP: GPU library assertion failed (see GPU log above)\n", stderr);
     std::_Exit(23);
 }

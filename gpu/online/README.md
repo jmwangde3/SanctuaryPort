@@ -26,3 +26,32 @@ only. Other versions run offline through this module until their offsets are add
 
 Licensing: the vendored shadPS4 and bbport code keeps its SPDX notices and the repository's
 [NOTICE](../../online/NOTICE); this module is GPL-2.0-or-later like the rest of SanctuaryPort.
+
+## Supported game builds
+
+The title-auth verifier and UDP bootstrap patch is byte-checked against two shipped builds of
+CUSA00242, selected by the bytes found at each site (the version string is not used: merged 1.47
+packages keep the base game's `APP_VER 01.00`):
+
+| Build | Verifier | Bootstrap port site |
+| --- | --- | --- |
+| 01.46 | `0xde4db0` | `0xe75ddc` |
+| 01.47 | `0xde5030` | `0xe7605c` |
+
+Both sites moved by `0x280` between the builds, and the RIP-relative operand inside the verifier
+(bytes 23-24) moved with them.
+
+## Windows build (MSYS2 CLANG64)
+
+The module is a DLL on Windows and reaches the runtime through the probe's export table, so the
+runtime must be built first (its CMake exports every symbol and writes `sanctuary-probe.dll.a`):
+
+```bash
+bash build.sh                    # out/gpu/sanctuary-probe.exe + out/gpu/sanctuary-probe.dll.a
+bash tools/build_online_win.sh   # out/online/sanctuarynet.dll
+```
+
+`build_online_win.sh` needs `protoc` and the CLANG64 packages `protobuf` (static), `openssl`,
+`zlib`, `fmt`, `sdl3` and `zydis`. Copy the DLL and its runtime libraries next to the executable,
+in `online\` beside `sanctuary-probe.exe`; the runtime loads it from there when
+`SANCTUARY_ONLINE=1` (or `BB_ONLINE=1`).

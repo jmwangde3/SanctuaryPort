@@ -9,8 +9,14 @@ namespace Common {
 
 std::string NativeErrorToString(int e) {
     char buffer[256];
+#ifdef _WIN32
+    // MSVC/UCRT: strerror_s fills the buffer and returns an error code.
+    strerror_s(buffer, sizeof(buffer), e);
+    return std::string{buffer};
+#else
     // GNU strerror_r: returns the message, which may or may not be in `buffer`.
     return std::string{strerror_r(e, buffer, sizeof(buffer))};
+#endif
 }
 
 std::string GetLastErrorMsg() {

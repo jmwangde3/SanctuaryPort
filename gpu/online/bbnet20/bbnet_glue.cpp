@@ -64,7 +64,9 @@
 #include "core/libraries/np/np_web_api/np_web_api.h"
 #include "core/libraries/np/np_web_api2/np_web_api2.h"
 #include <algorithm>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #include <SDL3/SDL_events.h>
 
 #include "bbgpu.h"

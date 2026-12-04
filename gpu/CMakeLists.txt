@@ -252,6 +252,12 @@ if (WIN32)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(sanctuary-probe PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
+    # The online module (gpu/online) is a DLL on Windows: it reaches the runtime's memory,
+    # service and GPU entry points through the executable's export table. Exporting every symbol
+    # keeps that list maintenance-free; the import library written beside the binary is what
+    # tools/build_online_win.sh links against.
+    target_link_options(sanctuary-probe PRIVATE
+        -Wl,--export-all-symbols "-Wl,--out-implib=${CMAKE_CURRENT_BINARY_DIR}/sanctuary-probe.dll.a")
     # sanctuary: runtime unit tests (ninja -C out/gpu mp3-test videodec-test services-test).
     add_executable(mp3-test EXCLUDE_FROM_ALL ../tests/test_mp3.c ../src/runtime_mp3.c ../src/compat_win.c)
     add_executable(videodec-test EXCLUDE_FROM_ALL ../tests/test_videodec.c ../src/compat_win.c)
