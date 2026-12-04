@@ -21,6 +21,12 @@ inline bool IsBootstrapHost(std::string_view host) {
            host == "stun.jp.demonware.net" || host == "stun.au.demonware.net";
 }
 
+inline bool IsSupportedBuild(std::string_view serial, std::string_view version) {
+    // 01.00 is what a merged 1.47 package reports from the base game's param.sfo.
+    return serial == "CUSA00242" &&
+           (version == "01.46" || version == "01.47" || version == "01.00");
+}
+
 // Only this title's lobby/bootstrap DNS names are replaced. The separate
 // mapped-image hook selects discovery's port; TCP routing below selects the
 // lobby port. Gameplay peer addresses and ports retain their native values.
@@ -29,7 +35,7 @@ inline bool IsBootstrapHost(std::string_view host) {
 inline PeerRouteResult RouteBootstrapHost(bool enabled, std::string_view serial,
                                           std::string_view version, std::string_view demonware,
                                           std::string& host) {
-    if (!enabled || serial != "CUSA00242" || version != "01.46" || !IsBootstrapHost(host))
+    if (!enabled || !IsSupportedBuild(serial, version) || !IsBootstrapHost(host))
         return PeerRouteResult::Unchanged;
     if (demonware.empty()) return PeerRouteResult::InvalidEndpoint;
     for (const char c : demonware) {
@@ -52,7 +58,7 @@ public:
     std::uint16_t Port(bool enabled, std::string_view serial, std::string_view version,
                        bool stream, std::uint32_t address, std::uint16_t original,
                        std::uint16_t configured) {
-        if (!enabled || serial != "CUSA00242" || version != "01.46" ||
+        if (!enabled || !IsSupportedBuild(serial, version) ||
             !stream || original != 3074 || !configured) return original;
         std::lock_guard lock(mutex);
         return addresses.contains(address) ? configured : original;
