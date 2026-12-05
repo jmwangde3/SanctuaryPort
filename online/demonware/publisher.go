@@ -71,7 +71,7 @@ func validatePublisher(name string, b []byte) error {
 			}
 			seen[m[1]] = true
 			switch m[1] {
-			case "SeasonalGlobalLeaderboardsEnabled", "EnableCrossPlatformSaveMigration", "EnableDiablo4Advertisement", "CommunityBuffSeasonOnly":
+			case "SeasonalGlobalLeaderboardsEnabled", "EnableCrossPlatformSaveMigration", "EnableDiablo4Advertisement", "CommunityBuffSeasonOnly", "CommunityBuffDarkAlchemy", "CommunityBuffNestingPortals", "CommunityBuffSoulShards":
 				if m[2] != "0" && m[2] != "1" {
 					return fmt.Errorf("%s must be 0 or 1", m[1])
 				}
@@ -157,4 +157,35 @@ func parseSeasonWindows(lines []string) ([]seasonWindow, error) {
 		}
 	}
 	return seasons, nil
+}
+
+// Apply the verified retail themes for Seasons 28–30 with their private season window.
+func seasonPublisherConfig(config []byte, seasons []seasonWindow, now time.Time) []byte {
+	for _, season := range seasons {
+		if now.Before(season.start) || !now.Before(season.end) || season.id < 28 || season.id > 30 {
+			continue
+		}
+		var out strings.Builder
+		for _, line := range strings.SplitAfter(string(config), "\n") {
+			key, _, _ := strings.Cut(line, " ")
+			key, _, _ = strings.Cut(key, "\t")
+			switch key {
+			case "CommunityBuffStart", "CommunityBuffEnd", "CommunityBuffDarkAlchemy", "CommunityBuffNestingPortals", "CommunityBuffSoulShards":
+				continue
+			}
+			out.WriteString(line)
+		}
+		value := func(enabled bool) int {
+			if enabled {
+				return 1
+			}
+			return 0
+		}
+		fmt.Fprintf(&out, "CommunityBuffStart \"%s\"\nCommunityBuffEnd \"%s\"\n",
+			season.start.UTC().Format(http.TimeFormat), season.end.UTC().Format(http.TimeFormat))
+		fmt.Fprintf(&out, "CommunityBuffDarkAlchemy \"%d\"\nCommunityBuffNestingPortals \"%d\"\nCommunityBuffSoulShards \"%d\"\n",
+			value(season.id != 29), value(season.id >= 29), value(season.id == 30))
+		return []byte(out.String())
+	}
+	return config
 }

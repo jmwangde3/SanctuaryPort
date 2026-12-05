@@ -36,6 +36,7 @@ type TitleServices struct {
 	Mailbox      *MailboxStore
 	Leaderboards *LeaderboardStore
 	publisher    map[string][]byte
+	seasons      []seasonWindow
 	now          func() time.Time
 }
 
@@ -44,6 +45,14 @@ func NewTitleServices(cfg TitleConfig) (*TitleServices, error) {
 		return nil, errors.New("publisher and state directories are required")
 	}
 	files, err := loadPublisherFiles(cfg.PublisherDir)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := publisherLines(files["Seasons.txt"])
+	if err != nil {
+		return nil, err
+	}
+	seasons, err := parseSeasonWindows(lines)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +72,7 @@ func NewTitleServices(cfg TitleConfig) (*TitleServices, error) {
 		return nil, err
 	}
 	return &TitleServices{Matchmaking: NewMatchmaking(cfg.MaxRooms), Counters: counters,
-		Mailbox: mailbox, Leaderboards: leaderboards, publisher: files, now: time.Now}, nil
+		Mailbox: mailbox, Leaderboards: leaderboards, publisher: files, seasons: seasons, now: time.Now}, nil
 }
 
 func titleFailure(err error) TaskResult { return TaskResult{ErrorCode: 3, Reason: err} }
@@ -89,6 +98,9 @@ func (s *TitleServices) HandleTask(session Session, service, task uint8, data []
 		file, ok := s.publisher[name]
 		if !ok {
 			return titleFailure(fmt.Errorf("unknown publisher filename %q", name))
+		}
+		if name == "Config.txt" {
+			file = seasonPublisherConfig(file, s.seasons, s.now())
 		}
 		w := NewTaggedWriter(MaxPublisherBytes + 6)
 		w.Blob(file, MaxPublisherBytes)

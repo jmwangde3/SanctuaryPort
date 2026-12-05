@@ -76,7 +76,7 @@ func TestPublisherEditsPreservedAndInvalidStartupRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(root, "Config.txt")
-	custom := []byte("# Operator settings\nEnableDiablo4Advertisement \"0\"\n")
+	custom := []byte("# Operator settings\nEnableDiablo4Advertisement \"0\"\nCommunityBuffDarkAlchemy \"0\"\nCommunityBuffNestingPortals \"1\"\n")
 	if err := os.WriteFile(p, custom, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestPublisherEditsPreservedAndInvalidStartupRejected(t *testing.T) {
 	if err != nil || !bytes.Equal(files["Config.txt"], custom) {
 		t.Fatal("operator edit overwritten", err)
 	}
-	for _, bad := range [][]byte{[]byte("UpdateVersion=0\n"), []byte("UpdateVersion \"-1\"\n"), []byte("UpdateVersion \"0\"\x00\n"), bytes.Repeat([]byte("x"), MaxPublisherBytes+1)} {
+	for _, bad := range [][]byte{[]byte("CommunityBuffDarkAlchemy \"2\"\n"), []byte("UpdateVersion=0\n"), []byte("UpdateVersion \"-1\"\n"), []byte("UpdateVersion \"0\"\x00\n"), bytes.Repeat([]byte("x"), MaxPublisherBytes+1)} {
 		if err := os.WriteFile(p, bad, 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -126,8 +126,63 @@ func TestPrivateSeasonWindows(t *testing.T) {
 	}
 }
 
+func TestPublisherConfigFollowsActiveSeason(t *testing.T) {
+	s := titleFixture(t)
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	baseConfig := "# settings\r\nSeasonalGlobalLeaderboardsEnabled \"1\"\r\nCommunityBuffDarkAlchemy\t\"1\"\r\n"
+	for i := range 3 {
+		config := baseConfig
+		if i == 0 {
+			config += "CommunityBuffStart \"Thu, 01 Jan 2026 00:00:00 GMT\"\r\nCommunityBuffEnd\t\"Fri, 02 Jan 2026 00:00:00 GMT\"\r\n"
+		}
+		s.publisher["Config.txt"] = []byte(config)
+		s.seasons = append(s.seasons[:0], seasonWindow{id: uint32(28 + i), start: start, end: start.Add(time.Hour)})
+		w := NewTaggedWriter(256)
+		w.CString("", 15)
+		w.CString("Config.txt", 127)
+		request, err := w.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, now := range []time.Time{start.Add(-time.Second), start, start.Add(time.Hour)} {
+			s.now = func() time.Time { return now }
+			result := s.HandleTask(matchIdentity(1, 1), 10, 21, request)
+			if result.ErrorCode != 0 || len(result.Records) != 1 {
+				t.Fatalf("season %d: config download failed: %+v", 28+i, result)
+			}
+			r := NewTaggedReader(result.Records[0])
+			file := r.Blob(MaxPublisherBytes)
+			if err := r.Done(); err != nil {
+				t.Fatal(err)
+			}
+			if !now.Equal(start) {
+				if !bytes.Equal(file, s.publisher["Config.txt"]) {
+					t.Fatal("inactive season changed operator settings")
+				}
+				continue
+			}
+			flags := [][3]string{{"1", "0", "0"}, {"0", "1", "0"}, {"1", "1", "1"}}[i]
+			want := "# settings\r\nSeasonalGlobalLeaderboardsEnabled \"1\"\r\n" +
+				"CommunityBuffStart \"Fri, 02 Jan 2026 00:00:00 GMT\"\n" +
+				"CommunityBuffEnd \"Fri, 02 Jan 2026 01:00:00 GMT\"\n" +
+				"CommunityBuffDarkAlchemy \"" + flags[0] + "\"\n" +
+				"CommunityBuffNestingPortals \"" + flags[1] + "\"\n" +
+				"CommunityBuffSoulShards \"" + flags[2] + "\"\n"
+			if string(file) != want {
+				t.Fatalf("season %d: unexpected config: %q", 28+i, file)
+			}
+			if err := validatePublisher("Config.txt", file); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestEncryptedTitleServicesAndMatchmaking(t *testing.T) {
 	title := titleFixture(t)
+	now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	title.now = func() time.Time { return now }
+	title.publisher["Config.txt"] = []byte("SeasonalGlobalLeaderboardsEnabled \"1\"\n")
 	auth, _, _ := authFixture(t)
 	ticket := authTicket(t, authCall(auth, authBody(t, 46, D3TitleID, testToken)))
 	session, _ := auth.Lookup(ticket)
@@ -142,13 +197,20 @@ func TestEncryptedTitleServicesAndMatchmaking(t *testing.T) {
 		w.CString(name, 127)
 		request, _ := w.Bytes()
 		r, n, code := client.task(t, 10, 21, request)
-		if code != 0 || n != 1 || !bytes.Equal(r.Blob(MaxPublisherBytes), title.publisher[name]) || r.Done() != nil {
+		expected := title.publisher[name]
+		if name == "Config.txt" {
+			expected = []byte("SeasonalGlobalLeaderboardsEnabled \"1\"\n" +
+				"CommunityBuffStart \"Fri, 02 Jan 2026 00:00:00 GMT\"\n" +
+				"CommunityBuffEnd \"Tue, 01 Jan 2030 00:00:00 GMT\"\n" +
+				"CommunityBuffDarkAlchemy \"0\"\nCommunityBuffNestingPortals \"1\"\nCommunityBuffSoulShards \"0\"\n")
+		}
+		if code != 0 || n != 1 || !bytes.Equal(r.Blob(MaxPublisherBytes), expected) || r.Done() != nil {
 			t.Fatal("encrypted publisher request failed", name, code, n)
 		}
 	}
 	r, n, code := client.task(t, 12, 6, nil)
 	seconds := r.U32()
-	if code != 0 || n != 1 || r.Done() != nil || int64(seconds) < time.Now().Unix()-10 || int64(seconds) > time.Now().Unix()+10 {
+	if code != 0 || n != 1 || r.Done() != nil || int64(seconds) != now.Unix() {
 		t.Fatal("encrypted clock request failed", code, n)
 	}
 	counter, _ := hex.DecodeString("0801000000090100000000000000")
