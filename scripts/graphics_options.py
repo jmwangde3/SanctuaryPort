@@ -402,15 +402,14 @@ def fixed_scale_fallback(status):
 
 
 def text_size_names(names, resolution):
-    """The patch list with Diablo III's text size patches for a render resolution, whatever the list
-    named: none at 1080 and 2160 lines (the game's own font sets) or for an unknown size; both
-    between them; the layout size alone below 1080 and above 2160."""
+    """Select layout sizing by height. Load both font sets only when explicitly selected."""
+    both_font_sets = TEXT_BOTH_SETS_PATCH in names
     names = [n for n in names if n not in (TEXT_LAYOUT_PATCH, TEXT_BOTH_SETS_PATCH)]
     size = resolution_size(resolution)
     if size is None or size[1] in (1080, 2160):
         return names
     names.append(TEXT_LAYOUT_PATCH)
-    if 1080 < size[1] < 2160:
+    if both_font_sets and 1080 < size[1] < 2160:
         names.append(TEXT_BOTH_SETS_PATCH)
     return names
 

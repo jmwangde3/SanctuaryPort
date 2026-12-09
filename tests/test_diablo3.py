@@ -723,11 +723,12 @@ class Diablo3PatchTests(unittest.TestCase):
     def test_text_size_patches_follow_the_render_height(self):
         both = [graphics_options.TEXT_LAYOUT_PATCH, graphics_options.TEXT_BOTH_SETS_PATCH]
         for resolution, expected in (('native', []), ('4K', []), ('2560x1080', []), ('720p', both[:1]),
-                                     ('1280x800', both[:1]), ('1440p', both), ('1920x1200', both),
-                                     ('3840x1600', both), ('5120x2160', []), ('bogus', [])):
+                                     ('1280x800', both[:1]), ('1440p', both[:1]), ('1920x1200', both[:1]),
+                                     ('3840x1600', both[:1]), ('5120x2160', []), ('bogus', [])):
             self.assertEqual(graphics_options.text_size_names(['Other'], resolution), ['Other'] + expected,
                              resolution)
-        # Whatever the list named: a stale choice from another resolution is dropped.
+        self.assertEqual(graphics_options.text_size_names([both[1]], '1440p'), both)
+        # A manual selection has no effect outside the patch's supported height range.
         self.assertEqual(graphics_options.text_size_names(both, 'native'), [])
 
     def test_the_fps_cap_patch_asks_the_second_limiter_for_200(self):

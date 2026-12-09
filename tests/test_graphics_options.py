@@ -364,7 +364,7 @@ class FreeValuesTest(unittest.TestCase):
         self.assertEqual((values['reflection_width'], values['reflection_height']), ('850', '478'))
         # The text size and render target patches follow the size.
         self.assertEqual(g.text_size_names([], '1700x956'), [g.TEXT_LAYOUT_PATCH])
-        self.assertEqual(g.text_size_names([], '2000x1200'), [g.TEXT_LAYOUT_PATCH, g.TEXT_BOTH_SETS_PATCH])
+        self.assertEqual(g.text_size_names([], '2000x1200'), [g.TEXT_LAYOUT_PATCH])
 
 
 class FixedScaleTest(unittest.TestCase):
