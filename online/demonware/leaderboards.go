@@ -164,6 +164,9 @@ func (s *LeaderboardStore) HandleTask(session Session, task uint8, data []byte) 
 	}
 	switch task {
 	case 1:
+		if strings.HasPrefix(strings.ToLower(session.Identity.Name), "unranked-") {
+			return TaskResult{}
+		}
 		return s.write(session, data)
 	case 4, 5:
 		return s.page(task, data)

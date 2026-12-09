@@ -124,7 +124,9 @@ func run() error {
 			status = http.StatusServiceUnavailable
 		}
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"service": "d3demonware", "ready": ready})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"service": "d3demonware", "ready": ready, "unranked_leaderboards": true,
+		})
 	})
 	authServer := &http.Server{Handler: authHandlers, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	defer authServer.Close()
