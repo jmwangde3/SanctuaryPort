@@ -104,10 +104,10 @@ def own_program_env(env):
     """The environment of the port's own programs (sanctuary-probe). The Linux AppImage and tarball
     name their bundled libraries in SANCTUARY_BUNDLE_LIBS and keep them out of LD_LIBRARY_PATH for
     host programs (Python, zenity, xdg-open break on them on newer distros, #148): only the probe
-    gets them, first. None (inherit the environment) everywhere else."""
+    gets them first. Keep the supplied environment, including per-process overrides."""
     bundle = env.get('SANCTUARY_BUNDLE_LIBS')
     if WINDOWS or not bundle:
-        return None
+        return env
     host = without_bundle_libs(env.get('LD_LIBRARY_PATH'), bundle)
     return {**env, 'LD_LIBRARY_PATH': f'{bundle}:{host}' if host else bundle}
 
