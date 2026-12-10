@@ -10,6 +10,7 @@ use iced::widget::{button, column, pick_list, row as layout, text, text_input};
 use iced::{Center, Element, Left, Right, Task};
 use serde_json::{Map, Value};
 
+use crate::core::env::online_name_ok;
 use crate::core::game::game_profile;
 use crate::core::i18n::{tr, tr_fmt};
 use crate::core::options::LANGUAGES;
@@ -45,6 +46,17 @@ pub const PROFILES_NOTE: &str = "Each profile has its own saves and the name the
 
 /// The note under Game > Player > LAN play (experimental); the translation tables key on this text.
 pub const LAN_PLAY_NOTE: &str = "The game's own LAN Play mode (main menu, R3: Network Settings): players on the same local network find each other with Find Game. Nothing goes online and no router port is opened. Read when the game starts.";
+
+/// Game > Players > Online play (experimental) and its two fields; the translation tables key on
+/// these texts.
+pub const ONLINE_PLAY: &str = "Online play on a private server (experimental)";
+pub const ONLINE_PLAY_NOTE: &str = "Signs the game in to a private server instead of PSN, for matchmaking and co-op with players anywhere. Diablo III 1.46 and 1.47 only. If the sign-in fails, the game stays offline. Read when the game starts.";
+const ONLINE_SERVER: &str = "Server";
+const ONLINE_SERVER_NOTE: &str = "The server's host name or IP address, without a port or http://.";
+const ONLINE_NAME: &str = "Online name";
+const ONLINE_NAME_NOTE: &str = "Your name on the server: 3 to 16 letters, digits, _ or -, a letter first. Local co-op players join as this name with their seat: Name-2, Name-3, Name-4.";
+const ONLINE_MISSING: &str = "Needed to sign in: without it the game stays offline.";
+const ONLINE_NAME_BAD: &str = "This name cannot be used: the game will stay offline.";
 
 /// The Mystic patch (GitHub #79): Myriam joins the account in Act V again, not in Act I.
 pub const MYSTIC_PATCH: &str = "Mystic only from Act V (story order)";
@@ -104,6 +116,7 @@ pub fn browse_prompt(key: &str) -> &'static str {
         "user_dir" => "Choose the saves folder",
         "mods_dir" => "Choose the mods folder",
         "patches_dir" => "Choose the patches folder",
+        "pkg_dir" => "Choose where PKGs are installed",
         _ => "Choose the folder with eboot.bin",
     }
 }
@@ -540,11 +553,23 @@ pub(crate) fn refresh_game_patches(state: &mut State) {
 /// Ticks or unticks a patch.
 pub fn patch_toggled(state: &mut State, name: &str, on: bool) {
     if on {
+        // The steps of one cheat ("Cheat: Monster density x2", "... x3") are one patch with different
+        // values: ticking one unticks the others.
+        if let Some(stem) = cheat_step_stem(name) {
+            state.patches.chosen.retain(|other| cheat_step_stem(other) != Some(stem));
+        }
         state.patches.chosen.insert(name.to_string());
     } else {
         state.patches.chosen.remove(name);
     }
     store_game_patches(state);
+}
+
+/// The cheat a step of a stepped cheat belongs to: "Cheat: Monster density x3" is a step of
+/// "Cheat: Monster density"; `None` for any other name.
+fn cheat_step_stem(name: &str) -> Option<&str> {
+    let (stem, factor) = name.strip_prefix(CHEAT_PREFIX)?.rsplit_once(" x")?;
+    (!factor.is_empty() && factor.bytes().all(|b| b.is_ascii_digit())).then_some(stem)
 }
 
 // --- View ---
@@ -710,6 +735,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             state.store.flag("lan_play"),
             Some(&hint(LAN_PLAY_NOTE)),
         ),
+        online_rows(state, lang),
         section(state.rtl, &tr(lang, "Language")),
         row(
             state.rtl,
@@ -910,6 +936,65 @@ pub fn seasons_view(state: &State) -> Element<'_, Message> {
 const TRISTRAM_HINT: &str = "Diablo 1's dungeon, by the Old Ruins of Tristram (Adventure Mode). Only between the days below.";
 
 const TRISTRAM_DATE_NOTE: &str = "Year-month-day, like 2027-01-03. Empty: no limit.";
+
+/// The Online play check box and, while it is on, the server and name boxes. A missing or
+/// unusable value is said in the box's note; typing is never refused.
+fn online_rows<'a>(state: &'a State, lang: &str) -> Element<'a, Message> {
+    let on = state.store.flag("online_play");
+    let mut rows = column![checkbox(
+        state.rtl,
+        "online_play",
+        &tr(lang, ONLINE_PLAY),
+        on,
+        Some(&tr(lang, ONLINE_PLAY_NOTE)),
+    )];
+    if !on {
+        return rows.into();
+    }
+    let server = state.store.text("online_server");
+    let name = state.store.text("online_name");
+    let name_problem = match name.trim() {
+        "" => Some(ONLINE_MISSING),
+        name if !online_name_ok(name) => Some(ONLINE_NAME_BAD),
+        _ => None,
+    };
+    let server_problem = server.trim().is_empty().then_some(ONLINE_MISSING);
+    for (key, value, label, placeholder, note, problem) in [
+        (
+            "online_server",
+            server,
+            ONLINE_SERVER,
+            "d3.example.net",
+            ONLINE_SERVER_NOTE,
+            server_problem,
+        ),
+        (
+            "online_name",
+            name,
+            ONLINE_NAME,
+            "Nephalem",
+            ONLINE_NAME_NOTE,
+            name_problem,
+        ),
+    ] {
+        let note = match problem {
+            Some(problem) => format!("{} {}", tr(lang, note), tr(lang, problem)),
+            None => tr(lang, note),
+        };
+        rows = rows.push(row(
+            state.rtl,
+            &tr(lang, label),
+            text_input(placeholder, &value)
+                .on_input(move |text| Message::Set(key.to_string(), Value::String(text)))
+                .padding([6, 10])
+                .width(SELECT_MIN)
+                .style(theme::text_input_dark)
+                .into(),
+            Some(&note),
+        ));
+    }
+    rows.spacing(2).into()
+}
 
 /// A `YYYY-MM-DD` box of the Tristram dates.
 fn date_row<'a>(
@@ -1257,6 +1342,13 @@ pub fn pkg_games_dir() -> std::path::PathBuf {
         .join("PS4")
 }
 
+/// Where the next PKG install puts games and add-ons (GitHub #87): the PKG install folder if one
+/// is chosen, else the home folder's for games and beside the game folder for add-ons.
+pub fn pkg_install_dirs(state: &State) -> (PathBuf, PathBuf) {
+    let game = PathBuf::from(state.store.text("game_dir"));
+    crate::core::pkg_install::install_dirs(&state.store.text("pkg_dir"), Some(&game), &pkg_games_dir())
+}
+
 /// Installs `files` one after the other in a thread: games first, then add-ons.
 pub fn start_pkg_install(state: &mut State, files: Vec<std::path::PathBuf>) {
     use crate::core::pkg_install;
@@ -1273,8 +1365,9 @@ pub fn start_pkg_install(state: &mut State, files: Vec<std::path::PathBuf>) {
     }
     let lang = state.lang.clone();
     let current_version = state.installation.info().map(|info| info.version.clone());
+    let chosen = state.store.text("pkg_dir");
+    let current_game = state.store.text("game_dir");
     std::thread::spawn(move || {
-        let games = pkg_games_dir();
         let mut jobs: Vec<_> = files
             .into_iter()
             .filter_map(|f| pkg_install::read_info(&f).ok().map(|i| (f, i)))
@@ -1287,7 +1380,10 @@ pub fn start_pkg_install(state: &mut State, files: Vec<std::path::PathBuf>) {
         let mut update_dir = None;
         let mut addons = false;
         for (n, (file, info)) in jobs.into_iter().enumerate() {
-            let target = pkg_install::target_dir(&info, &games);
+            // GitHub #87: add-ons beside the game just installed, else the game folder set.
+            let game_folder = game_dir.clone().unwrap_or_else(|| PathBuf::from(&current_game));
+            let (games, addcont) = pkg_install::install_dirs(&chosen, Some(&game_folder), &pkg_games_dir());
+            let target = pkg_install::target_in(&info, &games, &addcont);
             let name = info.content_id.clone();
             let shared = status.clone();
             let mut progress = |done: u64, total: u64, current: &str| {
@@ -1355,14 +1451,28 @@ pub fn install_row<'a>(state: &'a State, label: &str) -> Element<'a, Message> {
         .unwrap_or_default();
     let mut button = iced::widget::button(iced::widget::text(tr(lang, "Install from PKG…")))
         .style(theme::button_flat);
+    // GitHub #87: the folder the PKGs install into (games, and add-ons in its addcont), e.g. on
+    // another drive; the note below says where they go.
+    let mut folder = iced::widget::button(iced::widget::text(tr(lang, "Install folder…")))
+        .style(theme::button_flat);
+    let chosen = !state.store.text("pkg_dir").is_empty();
+    let mut default = iced::widget::button(iced::widget::text(tr(lang, "Default folder")))
+        .style(theme::button_flat);
     if !running {
         button = button.on_press(Message::InstallPkg);
+        folder = folder.on_press(Message::Browse("pkg_dir".into()));
+        default = default.on_press(Message::Browsed("pkg_dir".into(), Some(PathBuf::new())));
+    }
+    let mut controls = layout![button, folder].spacing(6).align_y(Center);
+    if chosen {
+        controls = controls.push(default);
     }
     let note = if text.is_empty() {
+        let (games, addcont) = pkg_install_dirs(state);
         let mut note = tr_fmt(
             lang,
-            "Your own game and add-on PKG files: they are installed into {} and the game folder is set.",
-            &[&pkg_games_dir().display().to_string()],
+            "Your own game and add-on PKG files: games are installed into {} (the game folder is set) and add-ons into {}.",
+            &[&games.display().to_string(), &addcont.display().to_string()],
         );
         // GitHub #133: the Necromancer is an add-on; without its PKG the class stays locked.
         if state.installation.info().is_some() && state.installation.patchable() && !state.home.addons {
@@ -1373,7 +1483,7 @@ pub fn install_row<'a>(state: &'a State, label: &str) -> Element<'a, Message> {
     } else {
         text
     };
-    row(state.rtl, label, button.into(), Some(&note))
+    row(state.rtl, label, controls.into(), Some(&note))
 }
 
 #[cfg(test)]
@@ -1390,6 +1500,15 @@ mod season_tests {
         assert_eq!(shown, ["Off", "Season 14", "Season 30"]);
         assert_eq!(choices[0].number, None);
         assert_eq!(choices[2].number.as_deref(), Some("30"));
+    }
+
+    #[test]
+    fn the_steps_of_a_cheat_share_its_stem() {
+        assert_eq!(cheat_step_stem("Cheat: Monster density x2"), Some("Monster density"));
+        assert_eq!(cheat_step_stem("Cheat: Monster density x10"), Some("Monster density"));
+        assert_eq!(cheat_step_stem("Cheat: Movement speed +25%"), None);
+        assert_eq!(cheat_step_stem("Cheat: Auto pickup"), None);
+        assert_eq!(cheat_step_stem("Monster density x2"), None);
     }
 
     #[test]

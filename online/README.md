@@ -16,30 +16,14 @@ the Docker Compose setup that runs them.
 | `proto/shadnet.proto` | Shared shadNet/rpcsn protocol schema used to regenerate the Go bindings |
 | `docs/` | Protocol and operation notes carried over from the source port |
 | `Dockerfile`, `compose.yaml` | One image with both binaries; Compose runs `psn` and `demonware` as separate services |
-| `../gpu/online/` | Runtime online module (shadPS4 net/NP/shadNet + D3 PSN/Demonware hooks) |
-| `../tools/build_online.sh` | Builds `out/online/libsanctuarynet.so`; `build.sh` calls it |
-
-## Port status
-
-| Layer | Status |
-| --- | --- |
-| Go PSN master (`psn/`) | Ported; `go test -race ./...` and `go vet ./...` pass |
-| Go Demonware server (`demonware/`) | Ported; `go test -race ./...` and `go vet ./...` pass |
-| Docker image and Compose stack | Ported |
-| Runtime online module (`bbnet20`) | Ported to `gpu/online/`; `build.sh` builds `out/online/libsanctuarynet.so` |
-| Demonware auth/bootstrap in-memory patch | Ported; byte-locked to CUSA00242 01.46 |
-| Launcher Multiplayer page | Ported (Rust launcher: Multiplayer tab) |
-
-Enable the tab in the launcher, set the master/Demonware hosts and player name, then press
-PLAY. The runtime loads the online module on the first network import; with the tab off it stays
-on the offline/LAN path. The current title-auth/bootstrap patch supports **CUSA00242 01.46**
-only. See [docs/ONLINE.md](docs/ONLINE.md) for the servers and protocol notes.
+| `../src/runtime_online.c` | Built-in PSN, invitations and Demonware client |
 
 ## Launcher
 
-`bash build.sh` builds the runtime and the online module. In the launcher open **Multiplayer**,
-enable online multiplayer, set the player name and the PSN master host (and the Demonware host if
-it is separate), then press PLAY. The fields match the server JSON settings above.
+Open **Game → Players → Online play on a private server**, enter the server and player name, and press Play.
+The Windows portable shortcuts also select a separate data directory for each player.
+See [the current client documentation](../docs/DIABLO3.md#online-play-on-a-private-server-experimental-sanctuary_online1)
+for supported game versions, invitations and same-machine co-op testing.
 
 ## Build and run natively
 

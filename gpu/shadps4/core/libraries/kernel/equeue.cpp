@@ -172,6 +172,23 @@ bool EqueueInternal::RemoveEvent(u64 id, s16 filter) {
     return has_found;
 }
 
+/* sanctuary: a guest thread that waits far longer than a frame period is either waiting for an
+ * event that never comes or one that comes late, so log those waits with what arrived meanwhile. */
+static std::atomic<u64> san_equeue_triggers{0};
+struct SanEqueueWait {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    u64 triggers = san_equeue_triggers.load();
+    void report(const char* path, int events, u32 micros) const {
+        static std::atomic<int> shown{0};
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms < 50.0 || shown.load() > 400) return;
+        ++shown;
+        std::printf("Equeue: wait %.1f ms (%s, timeout %u us) -> %d events, %llu triggers meanwhile\n",
+                    ms, path, micros, events,
+                    static_cast<unsigned long long>(san_equeue_triggers.load() - triggers));
+    }
+};
 int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKernelUseconds* timo) {
     if (timo != nullptr && *timo == 0) {
         // Effectively acts as a poll; only events that have already
@@ -179,10 +196,13 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
         return GetTriggeredEvents(ev, num);
     }
     const auto micros = timo ? *timo : 0u;
+    const SanEqueueWait san_wait;
 
     if (HasSmallTimer()) {
         // If a small timer is set, just wait for it to expire.
-        return WaitForSmallTimer(ev, num, micros);
+        const int small = WaitForSmallTimer(ev, num, micros);
+        san_wait.report("small-timer spin", small, micros);
+        return small;
     }
 
     int count = 0;
@@ -202,13 +222,28 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
         m_cond.wait_for(lock, std::chrono::microseconds(micros), predicate);
     }
 
+    san_wait.report("condvar", count, micros);
     return count;
 }
 
 bool EqueueInternal::TriggerEvent(u64 ident, s16 filter, void* trigger_data) {
     bool has_found = false;
+    const auto san_lock_t0 = std::chrono::steady_clock::now();
     {
         std::scoped_lock lock{m_mutex};
+        /* sanctuary: whoever holds this lock delays every flip (the presenter triggers flip events
+         * right after presenting), so report the waits that a player would feel. */
+        const double san_lock_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - san_lock_t0)
+                .count();
+        if (san_lock_ms > 20.0) {
+            static std::atomic<int> san_shown{0};
+            if (san_shown.load() < 400) {
+                ++san_shown;
+                std::printf("Equeue: TriggerEvent waited %.1f ms for the queue lock (filter %d)\n",
+                            san_lock_ms, filter);
+            }
+        }
         for (auto& event : m_events) {
             if (event.event.ident == ident && event.event.filter == filter) {
                 if (filter == OrbisKernelEvent::Filter::VideoOut) {
@@ -226,6 +261,7 @@ bool EqueueInternal::TriggerEvent(u64 ident, s16 filter, void* trigger_data) {
         }
     }
     m_cond.notify_one();
+    san_equeue_triggers.fetch_add(1, std::memory_order_relaxed);
     return has_found;
 }
 

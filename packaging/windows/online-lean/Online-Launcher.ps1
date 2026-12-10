@@ -80,11 +80,10 @@ function New-MainLaunchInfo([string]$Server, [string]$Player, [string]$Game) {
         SANCTUARY_ONLINE = '1'
         SANCTUARY_ONLINE_SERVER = $Server
         SANCTUARY_ONLINE_NAME = $Player
-        SANCTUARY_PATCHES = 'Offline Seasons - Season 30'
         PATH = "$(Join-Path $PSScriptRoot 'bin');$env:PATH"
     }
     foreach ($key in $variables.Keys) { $info.EnvironmentVariables[$key] = $variables[$key] }
-    foreach ($key in @('SANCTUARY_LAN_IP','SANCTUARY_PATCH_DIR','SANCTUARY_PATCHES_DIR')) { $info.EnvironmentVariables.Remove($key) }
+    foreach ($key in @('SANCTUARY_PATCH_DIR','SANCTUARY_PATCHES_DIR')) { $info.EnvironmentVariables.Remove($key) }
     return $info
 }
 
@@ -93,14 +92,39 @@ function Open-MainLauncher([string]$Server, [string]$Player, [string]$Game) {
     $data = $info.EnvironmentVariables['SANCTUARY_DATA_DIR']
     $null = [IO.Directory]::CreateDirectory($data)
     $appSettings = Join-Path $data 'settings.json'
-    if (!(Test-Path -LiteralPath $appSettings -PathType Leaf)) {
-        $initial = @{
+    $exists = [IO.File]::Exists($appSettings)
+    if ($exists) {
+        $profile = Get-Content -LiteralPath $appSettings -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+        $patches = @('Offline Seasons - Season 30')
+        if ($Player -eq 'PlayerOne') { $patches += 'Event: Challenge Rifts' }
+        $profile = [pscustomobject]@{
             game_dir = $info.EnvironmentVariables['SANCTUARY_GAME_DIR']
             check_updates = $false
             season_rotate = $false
-            game_patches = @{ CUSA00242 = @('Offline Seasons - Season 30') }
+            game_patches = @{ CUSA00242 = $patches }
         }
-        [IO.File]::WriteAllText($appSettings, ($initial | ConvertTo-Json -Depth 4), $Utf8NoBom)
+    }
+    $updated = $false
+    $selected = @{ game_dir = $info.EnvironmentVariables['SANCTUARY_GAME_DIR']; online_play = $true; online_server = $Server; online_name = $Player }
+    foreach ($key in $selected.Keys) {
+        if ($profile.$key -cne $selected[$key]) {
+            $profile | Add-Member -NotePropertyName $key -NotePropertyValue $selected[$key] -Force
+            $updated = $true
+        }
+    }
+    if ($updated) {
+        $temp = Join-Path $data ([guid]::NewGuid().ToString() + '.tmp')
+        try {
+            [IO.File]::WriteAllText($temp, ($profile | ConvertTo-Json -Depth 100), $Utf8NoBom)
+            if ($exists) {
+                [IO.File]::Replace($temp, $appSettings, [System.Management.Automation.Language.NullString]::Value)
+            } else {
+                [IO.File]::Move($temp, $appSettings)
+            }
+        } finally {
+            if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+        }
     }
     $process = [Diagnostics.Process]::Start($info)
     $process.Dispose()

@@ -3,3 +3,5 @@
 SeasonalGlobalLeaderboardsEnabled "1"
 EnableDiablo4Advertisement "0"
 UpdateVersion "0"
+CommunityBuffDarkAlchemy "0"
+CommunityBuffNestingPortals "1"

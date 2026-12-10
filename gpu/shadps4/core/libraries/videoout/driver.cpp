@@ -10,14 +10,24 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <evntprov.h>
+#include <evntrace.h>
 #endif
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
 #include "common/assert.h"
 #include "sanctuary_toggles.h"
+#include <atomic>
+#include <chrono>
+// sanctuary: the loader's flight recorder (src/probe.c) prints the last 1.2 s of thread samples
+// when a frame stalls; the GPU library is linked into the same image, hence the weak reference.
+extern "C" void SanctuaryProfileDump(double frame_ms) __attribute__((weak));
+extern "C" void SanctuaryProfileFocus(unsigned long tid) __attribute__((weak));
 #include "sanctuary_settings.h"
 #include "sanctuary_graphics.h"
+#include "sanctuary_frame_trace.h"
+#include <cwchar>
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -43,6 +53,53 @@ extern std::atomic<u64> g_sanctuary_capture_ns, g_sanctuary_async_ns, g_sanctuar
 extern std::atomic<u64> g_sanctuary_snapshot_ns, g_sanctuary_guest_wait_ns;
 extern std::atomic<u32> g_sanctuary_pending_draws;
 } // namespace Vulkan
+
+namespace SanctuaryFrameTrace {
+#ifdef _WIN32
+static REGHANDLE Provider() {
+    static const REGHANDLE handle = [] {
+        REGHANDLE registered{};
+        const char* enabled = std::getenv("SANCTUARY_FRAME_TRACE");
+        if (enabled && enabled[0] == '1') {
+            constexpr GUID id{0xc801b102, 0xd575, 0x4624,
+                              {0xb6, 0x31, 0xa8, 0x9a, 0x63, 0xeb, 0xc7, 0x5e}};
+            EventRegister(&id, nullptr, nullptr, &registered);
+        }
+        return registered;
+    }();
+    return handle;
+}
+#endif
+
+Id Next() {
+#ifdef _WIN32
+    static std::atomic<Id> serial{1};
+    if (Provider()) return serial.fetch_add(1, std::memory_order_relaxed);
+#endif
+    return 0;
+}
+
+void Mark(Id frame, const wchar_t* stage) {
+#ifdef _WIN32
+    if (!frame) return;
+    wchar_t message[80];
+    std::swprintf(message, std::size(message), L"%llu %ls",
+                  static_cast<unsigned long long>(frame), stage);
+    EventWriteString(Provider(), TRACE_LEVEL_INFORMATION, 1, message);
+#endif
+}
+} // namespace SanctuaryFrameTrace
+
+#ifdef _WIN32
+extern "C" int SanctuaryFrameTraceCheck() {
+    const auto id = SanctuaryFrameTrace::Next();
+    if (!id || !EventProviderEnabled(SanctuaryFrameTrace::Provider(), TRACE_LEVEL_INFORMATION, 1))
+        return 1;
+    SanctuaryFrameTrace::Mark(id, L"check_begin");
+    SanctuaryFrameTrace::Mark(id, L"check_end");
+    return 0;
+}
+#endif
 
 namespace Libraries::VideoOut {
 
@@ -313,19 +370,40 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
 }
 
 void VideoOutDriver::Flip(const Request& req) {
+    /* sanctuary: split a slow flip into the part spent outside Flip (the presenter waiting for a
+     * request or ticking) and the part spent inside it (present submit + stats printing). */
+    using SanFlipClock = std::chrono::steady_clock;
+    static SanFlipClock::time_point san_flip_in, san_last_out;
+    static double san_outside_ms, san_present_ms, san_frame_ms;
+    static SanFlipClock::time_point san_stats_end;
+    san_flip_in = SanFlipClock::now();
+    san_outside_ms = san_last_out.time_since_epoch().count()
+                         ? std::chrono::duration<double, std::milli>(san_flip_in - san_last_out).count()
+                         : 0.0;
+    // sanctuary: remember the thread that submits frames; a stall dump reports what it did.
+#ifdef _WIN32
+    // sanctuary: the guest thread that asks for the flip is recorded in SubmitFlip instead, so the
+    // profiler follows the thread whose frame cadence the player feels, not the presenter.
+#endif
     // Update HDR status before presenting, then present the frame (sanctuary: on the swap thread).
-    RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
+    SanctuaryFrameTrace::Mark(req.trace_id, L"flip_dispatch");
+    RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr, id = req.trace_id] {
+        SanctuaryFrameTrace::Scope trace{id};
+        SanctuaryFrameTrace::Mark(L"presenter_begin");
         presenter->SetHDR(hdr);
         presenter->Present(frame);
+        SanctuaryFrameTrace::Mark(L"presenter_end");
     });
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
+    san_present_ms = std::chrono::duration<double, std::milli>(SanFlipClock::now() - san_flip_in).count();
 
     // sanctuary: SANCTUARY_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
     static const bool frame_stats = EmulatorSettingsImpl::Flag("SANCTUARY_FRAME_STATS", false);
     if (frame_stats) {
         using Clock = std::chrono::steady_clock;
-        static Clock::time_point window_start = Clock::now(), last = window_start;
+        static Clock::time_point window_start = Clock::now();
+        static thread_local Clock::time_point last = window_start;
         static u32 frames;
         static double worst_ms;
         const auto now = Clock::now();
@@ -382,10 +460,15 @@ void VideoOutDriver::Flip(const Request& req) {
                         (wait_now[4] - last_wait[4]) / 1e6, (wait_now[6] - last_wait[6]) / 1e6);
         }
         std::copy(std::begin(wait_now), std::end(wait_now), std::begin(last_wait));
+        san_frame_ms = frame_ms;
         if (stall) {
             std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
                         static_cast<unsigned long long>(rf - last_rf), (trf - last_trf) / 1e6,
                         (twf - last_twf) / 1e6);
+            // sanctuary: with SANCTUARY_PROFILE=1 the loader dumps the last 1.2 s of thread samples.
+            if (SanctuaryProfileDump) {
+                SanctuaryProfileDump(frame_ms);
+            }
         }
         last_rf = rf;
         last_trf = trf;
@@ -518,11 +601,23 @@ void VideoOutDriver::Flip(const Request& req) {
             const double draws_per_frame = frames ? double(all_draws - window_draws) / frames : 0.0;
             window_draws = all_draws;
             window_gpu_us = gpu_us;
+            // Protection changes (all threads: guest write faults and the GPU thread's uploads).
+            static u64 window_pc = 0, window_rc = 0, window_pt = 0;
+            const u64 all_pc = SanctuaryStats::protect_calls.load(),
+                      all_rc = SanctuaryStats::protect_revoke_calls.load(),
+                      all_pt = SanctuaryStats::t_protect.load();
+            const double pc_per_frame = frames ? double(all_pc - window_pc) / frames : 0.0;
+            const double rc_per_frame = frames ? double(all_rc - window_rc) / frames : 0.0;
+            const double pt_per_frame = frames ? double(all_pt - window_pt) / 1e6 / frames : 0.0;
+            window_pc = all_pc;
+            window_rc = all_rc;
+            window_pt = all_pt;
             std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
                         "%u shader/pipeline compiles, %.1f ms; async: capture %.1f ms, workers "
                         "%.1f ms, sync wait %.1f ms, snapshots %.1f ms, GPU capture wait %.1f ms, "
                         "%u pending draws; %llu recorder syncs; "
-                        "%.0f write faults/s, %lld hot pages; GPU thread %.2f us/draw, "
+                        "%.0f write faults/s, %lld hot pages; protect %.0f calls/frame (%.0f "
+                        "write-revoking), %.2f ms/frame; GPU thread %.2f us/draw, "
                         "%.0f draws/frame, idle %.1f%%; blocked: recorder %.1f%%, host copies "
                         "%.1f%% (%.0f/frame), copy threads %.1f%%, GPU ticks %.1f%%; "
                         "reduced-size draws %.0f/frame of %.0f in the scene\n",
@@ -531,7 +626,7 @@ void VideoOutDriver::Flip(const Request& req) {
                         pending_draws,
                         static_cast<unsigned long long>(direct),
                         faults / window, static_cast<long long>(SanctuaryStats::hot_pages.load()),
-                        us_per_draw, draws_per_frame,
+                        pc_per_frame, rc_per_frame, pt_per_frame, us_per_draw, draws_per_frame,
                         SanctuaryStats::gpu_idle_ns.exchange(0) / (window * 1e7),
                         SanctuaryStats::sync_recording_ns.exchange(0) / (window * 1e7),
                         SanctuaryStats::host_copies_wait_ns.exchange(0) / (window * 1e7),
@@ -569,6 +664,8 @@ void VideoOutDriver::Flip(const Request& req) {
         }
     }
 
+    san_stats_end = SanFlipClock::now();
+
     // Update flip status.
     auto* port = req.port;
     {
@@ -604,6 +701,21 @@ void VideoOutDriver::Flip(const Request& req) {
     }
     // save to prev buf index
     port->prev_index = req.index;
+    san_last_out = SanFlipClock::now();
+    if (san_frame_ms > 100.0) {
+        static std::atomic<int> san_shown{0};
+        if (san_shown.load() < 400) {
+            ++san_shown;
+            const auto ms = [](auto from, auto to) {
+                return std::chrono::duration<double, std::milli>(to - from).count();
+            };
+            std::printf("       phases: frame %.1f = outside %.1f + present %.1f + stats %.1f + tail %.1f "
+                        "on tid %lu\n",
+                        san_frame_ms, san_outside_ms, san_present_ms, ms(san_flip_in, san_stats_end),
+                        ms(san_stats_end, san_last_out),
+                        static_cast<unsigned long>(GetCurrentThreadId()));
+        }
+    }
 }
 
 void VideoOutDriver::DrawBlankFrame() {
@@ -624,9 +736,17 @@ void VideoOutDriver::DrawLastFrame() {
 
 bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
                                 bool is_eop /*= false*/) {
+    const auto trace_id = SanctuaryFrameTrace::Next();
+    SanctuaryFrameTrace::Mark(trace_id, L"guest_submit");
+#ifdef _WIN32
+    if (SanctuaryProfileFocus) {
+        SanctuaryProfileFocus(::GetCurrentThreadId());
+    }
+#endif
     {
         std::unique_lock lock{port->port_mutex};
         if (index != -1 && port->flip_status.flip_pending_num > 16) {
+            SanctuaryFrameTrace::Mark(trace_id, L"rejected");
             LOG_ERROR(Lib_VideoOut, "Flip queue is full");
             return false;
         }
@@ -638,17 +758,28 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
         port->flip_status.submit_tsc = Libraries::Kernel::sceKernelReadTsc();
     }
 
+    /* sanctuary: the flip itself is queued to the GPU thread, so time both the wait in that queue
+     * and the frame build; a slow frame is either the queue or the build, never the present. */
+    const auto san_submit_time = std::chrono::steady_clock::now();
+    SanctuaryFrameTrace::Mark(trace_id, L"gpu_dispatch");
     if (!is_eop) {
         // Non EOP flips can arrive from any thread so ask GPU thread to perform them
-        liverpool->SendCommand([=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop); });
+        liverpool->SendCommand(
+            [=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop, san_submit_time, trace_id); });
     } else {
-        SubmitFlipInternal(port, index, flip_arg, is_eop);
+        SubmitFlipInternal(port, index, flip_arg, is_eop, san_submit_time, trace_id);
     }
 
     return true;
 }
 
-void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop) {
+void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop,
+                                        std::chrono::steady_clock::time_point submit_time, u64 trace_id) {
+    SanctuaryFrameTrace::Scope trace{trace_id};
+    SanctuaryFrameTrace::Mark(L"build_begin");
+    /* sanctuary: the GPU thread builds the frame here (reading the guest's command buffer and
+     * uploading whatever changed), so time it; a slow frame shows up as a slow frame build. */
+    const auto san_t0 = std::chrono::steady_clock::now();
     Vulkan::Frame* frame;
     if (index == -1) {
         frame = presenter->PrepareBlankFrame(false);
@@ -658,6 +789,8 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         const auto& group = port->groups[buffer.group_index];
         frame = presenter->PrepareFrame(group, buffer.address_left);
     }
+    SanctuaryFrameTrace::Mark(L"build_end");
+    const auto san_t1 = std::chrono::steady_clock::now();
 
     {
         std::scoped_lock lock{mutex};
@@ -667,9 +800,27 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .flip_arg = flip_arg,
             .index = index,
             .eop = is_eop,
+            .trace_id = trace_id,
         });
+        SanctuaryFrameTrace::Mark(L"flip_queued");
     }
     request_cv.notify_one();
+    const auto san_t2 = std::chrono::steady_clock::now();
+    const double san_total = std::chrono::duration<double, std::milli>(san_t2 - san_t0).count();
+    const double san_queue =
+        submit_time.time_since_epoch().count()
+            ? std::chrono::duration<double, std::milli>(san_t0 - submit_time).count()
+            : 0.0;
+    if (san_queue > 50.0 || san_total > 100.0) {
+        static std::atomic<int> san_shown{0};
+        if (san_shown.load() < 400) {
+            ++san_shown;
+            std::printf("SubmitFlip: queue %.1f ms + build %.1f ms = %.1f ms after the guest asked "
+                        "(commands %.1f ms, index %d)\n",
+                        san_queue, san_total, san_queue + san_total,
+                        std::chrono::duration<double, std::milli>(san_t1 - san_t0).count(), index);
+        }
+    }
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {

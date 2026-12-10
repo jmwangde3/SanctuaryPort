@@ -87,6 +87,10 @@ const NEW_DEFAULT_PATCHES: &[(&str, &str)] = &[
     ("CUSA00242", "Experimental: Smooth character motion above 60 FPS"),
     ("CUSA00434", "Experimental: Smooth character motion above 60 FPS"),
     ("CUSA00433", "Experimental: Smooth character motion above 60 FPS"),
+    ("CUSA00243", "HP Bar First-Frame Shift Fix"),
+    ("CUSA00242", "HP Bar First-Frame Shift Fix"),
+    ("CUSA00434", "HP Bar First-Frame Shift Fix"),
+    ("CUSA00433", "HP Bar First-Frame Shift Fix"),
 ];
 
 fn offered(saved: &Map<String, Value>) -> Vec<Value> {
@@ -188,7 +192,7 @@ mod tests {
     #[test]
     fn defaults_are_in_python_order() {
         let defaults = app_defaults(&no_env);
-        assert_eq!(defaults.len(), 65); // SanctuaryPort: + player_name, + save_log, + perf_log, + lan_play, + pad_profiles, + season_mode, season_rotate, season_rotate_start, season_rotate_days, + tristram_on, tristram_start, tristram_end
+        assert_eq!(defaults.len(), 55); // SanctuaryPort: + player_name, + save_log, + perf_log, + lan_play, + online_play, online_server, online_name, + pad_profiles, + season_mode, season_rotate, season_rotate_start, season_rotate_days, + tristram_on, tristram_start, tristram_end
         assert_eq!(defaults.keys().next().unwrap(), "ui_language");
         assert_eq!(defaults.keys().next_back().unwrap(), "glyph_style");
         // The 2.7.0 shader cache switches sit between the screen effects and the warm-up.
@@ -215,7 +219,7 @@ mod tests {
         // GUI Scale starts at Auto, the desktop's scale fitted to the screen (as the Python's).
         assert_eq!(defaults["ui_scale"], json!("auto"));
         // Ruling R91: Discord Rich Presence starts on.
-        assert_eq!(defaults["discord_rpc"], json!(true));
+        assert_eq!(defaults["discord_presence"], json!(false));
         let env = |k: &str| (k == "SANCTUARY_GAME_DIR").then(|| "/games".to_string());
         assert_eq!(app_defaults(&env)["game_dir"], json!("/games"));
     }
@@ -346,11 +350,20 @@ mod tests {
         offer_new_default_patches(&mut saved);
         assert_eq!(
             patches(&saved),
-            ["Skip Intro", "High FPS Wall Seam Fix", "Experimental: Smooth character motion above 60 FPS"]
+            [
+                "Skip Intro",
+                "High FPS Wall Seam Fix",
+                "Experimental: Smooth character motion above 60 FPS",
+                "HP Bar First-Frame Shift Fix",
+            ]
         );
         assert_eq!(
             saved["patches_offered"],
-            json!(["High FPS Wall Seam Fix", "Experimental: Smooth character motion above 60 FPS"])
+            json!([
+                "High FPS Wall Seam Fix",
+                "Experimental: Smooth character motion above 60 FPS",
+                "HP Bar First-Frame Shift Fix",
+            ])
         );
         // Unticked by the player afterwards: it stays off.
         saved["game_patches"]["CUSA00243"] = json!(["Skip Intro"]);

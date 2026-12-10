@@ -30,6 +30,8 @@ void runtime_profile_prompts(void) { ++prompt_calls; }
 void runtime_profile_yield(void) { ++yields; }
 static unsigned addons_ready;
 unsigned runtime_content_addons_ready(void) { return addons_ready; }
+static const char *online_name;
+const char *runtime_online_name(void) { return online_name; }
 static struct { int count; int32_t event[2]; } heard;
 static ABI void heard_event(const int32_t *event, void *arg) {
     assert(arg==&heard);
@@ -158,13 +160,18 @@ int main(void) {
     snprintf(profile_names[2],sizeof profile_names[2],"Leah");
     assert(user_name(USER_ID,name,sizeof name)==0 && !strcmp(name,"Ação Bárbaro"));
     assert(user_name(2,name,sizeof name)==0 && !strcmp(name,"Leah"));
-    /* Online: UserService's name is the launcher's multiplayer name (the Demonware online_id). */
-    setenv("SANCTUARY_ONLINE","1",1); setenv("BB_D3_MASTER","1",1);
-    setenv("BB_D3_DEMONWARE","1",1); setenv("BB_SHADNET_NPID","Liam",1);
-    assert(user_name(USER_ID,name,sizeof name)==0 && !strcmp(name,"Liam"));
-    unsetenv("SANCTUARY_ONLINE"); unsetenv("BB_D3_MASTER");
-    unsetenv("BB_D3_DEMONWARE"); unsetenv("BB_SHADNET_NPID");
-    assert(user_name(USER_ID,name,sizeof name)==0 && !strcmp(name,"Ação Bárbaro"));
+    /* Online no profile name is given out: player 1 has the multiplayer name, and the local
+     * co-op guests that name with their seat, shortened to fit in 16 characters. */
+    online_name="PlayerOne";
+    assert(user_name(USER_ID,name,sizeof name)==0 && !strcmp(name,"PlayerOne"));
+    assert(user_name(2,name,sizeof name)==0 && !strcmp(name,"PlayerOne-2"));
+    assert(user_name(4,name,sizeof name)==0 && !strcmp(name,"PlayerOne-4"));
+    online_name="Abcdefghijklmnop"; /* 16: the guests' names keep the end of the seat */
+    assert(user_name(USER_ID,name,sizeof name)==0 && !strcmp(name,"Abcdefghijklmnop"));
+    assert(user_name(3,name,sizeof name)==0 && !strcmp(name,"Abcdefghijklmn-3"));
+    assert(user_name(3,name,4)==(int32_t)0x8096000a);
+    online_name=NULL; /* offline again: the profiles' names */
+    assert(user_name(2,name,sizeof name)==0 && !strcmp(name,"Leah"));
     assert(user_name(2,name,4)==(int32_t)0x8096000a);
     pad_users|=(1u<<3)|(1u<<4); /* two more at once: one event each, lowest first */
     assert(user_event(event)==0 && event[0]==0 && event[1]==3);
@@ -194,12 +201,25 @@ int main(void) {
     assert(user_unregister_callback()==0);
 
     /* One entitlement update event once add-ons can be listed (Diablo III 1.47), then none. */
-    unsigned char status[12]; int32_t sys_event[2049]; int32_t pending;
+    unsigned char status[12]; int32_t sys_event[64]; int32_t pending;
     assert(system_status(status)==0 && (memcpy(&pending,status,4),pending)==0);
     assert(system_event(sys_event)==SYSTEM_NO_EVENT);
+    /* Queued events (an accepted invitation) wait behind it, in order, their parameter at +4. */
+    uint8_t invite[176]; memset(invite,0x5a,sizeof(invite));
+    assert(runtime_services_push_event(0x10000002,invite,sizeof(invite)));
+    assert(runtime_services_push_event(0x10000099,NULL,0));
+    assert(!runtime_services_push_event(0x10000002,invite,253)); /* past the 256 bytes written */
+    assert(system_status(status)==0 && (memcpy(&pending,status,4),pending)==2);
     addons_ready=2;
-    assert(system_status(status)==0 && (memcpy(&pending,status,4),pending)==1);
+    assert(system_status(status)==0 && (memcpy(&pending,status,4),pending)==3);
     assert(system_event(sys_event)==0 && sys_event[0]==0x10000003);
+    memset(sys_event,0xff,sizeof(sys_event));
+    assert(system_event(sys_event)==0 && sys_event[0]==0x10000002);
+    assert(!memcmp((uint8_t *)sys_event+4,invite,sizeof(invite)) && ((uint8_t *)sys_event)[4+sizeof(invite)]==0);
+    assert(system_event(sys_event)==0 && sys_event[0]==0x10000099 && sys_event[1]==0);
+    for (int i=0;i<8;++i) assert(runtime_services_push_event(1,NULL,0));
+    assert(!runtime_services_push_event(1,NULL,0));               /* eight at most */
+    for (int i=0;i<8;++i) assert(system_event(sys_event)==0);
     assert(system_status(status)==0 && (memcpy(&pending,status,4),pending)==0);
     assert(system_event(sys_event)==SYSTEM_NO_EVENT && system_event(NULL)==SYSTEM_PARAMETER);
 

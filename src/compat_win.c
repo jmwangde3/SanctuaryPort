@@ -110,18 +110,45 @@ int compat_random(void *buffer, size_t size) {
 
 /* One high-resolution timer per thread (Windows 10 1803+); a plain waitable timer before. */
 static __thread HANDLE sleep_timer;
+static DWORD sleep_trace_tid;
+
+void compat_sleep_trace_focus(unsigned long tid) {
+    if (__atomic_exchange_n(&sleep_trace_tid, tid, __ATOMIC_RELAXED) != tid)
+        fprintf(stderr, "Sleep trace: frame submitter tid=%lu\n", tid);
+}
+
+static void report_slow_sleep(DWORD tid, uint64_t asked_ns, LARGE_INTEGER start, void *caller) {
+    LARGE_INTEGER end, frequency;
+    QueryPerformanceCounter(&end);
+    QueryPerformanceFrequency(&frequency);
+    const double asked_ms = (double)asked_ns / 1e6;
+    const double elapsed_ms = (end.QuadPart - start.QuadPart) * 1000.0 / frequency.QuadPart;
+    if (asked_ms < 100.0 && elapsed_ms - asked_ms < 25.0) return;
+
+    FILETIME wall_end;
+    GetSystemTimePreciseAsFileTime(&wall_end);
+    const uint64_t utc_end = ((uint64_t)wall_end.dwHighDateTime << 32) | wall_end.dwLowDateTime;
+    fprintf(stderr, "Sleep trace: tid=%lu asked=%.3f ms elapsed=%.3f ms end_utc_100ns=%llu "
+            "caller=%p probe_base=%p\n", tid, asked_ms, elapsed_ms, (unsigned long long)utc_end,
+            caller, (void *)GetModuleHandleW(NULL));
+}
 void compat_sleep_ns(uint64_t ns) {
     if (!ns) { SwitchToThread(); return; }
     if (!sleep_timer) {
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!sleep_timer) sleep_timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
     }
+    const DWORD focus = __atomic_load_n(&sleep_trace_tid, __ATOMIC_RELAXED);
+    const int tracing = focus && GetCurrentThreadId() == focus;
+    LARGE_INTEGER start = {0};
+    if (tracing) QueryPerformanceCounter(&start);
     LARGE_INTEGER due;
     due.QuadPart = -(LONGLONG)((ns + 99) / 100); /* relative, 100 ns units */
     if (sleep_timer && SetWaitableTimer(sleep_timer, &due, 0, NULL, NULL, FALSE))
         WaitForSingleObject(sleep_timer, INFINITE);
     else
         Sleep((DWORD)((ns + 999999) / 1000000));
+    if (tracing) report_slow_sleep(focus, ns, start, __builtin_return_address(0));
 }
 
 int compat_remove_tree(const char *path) {

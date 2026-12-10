@@ -15,6 +15,7 @@
 #include "sanctuary_overlay.h"
 #include "sanctuary_settings.h"
 #include "sanctuary_graphics.h"
+#include "sanctuary_frame_trace.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
@@ -941,6 +942,7 @@ void Presenter::PresentLoadingFrame() {
 }
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+    SanctuaryFrameTrace::Scope trace{is_game_frame ? SanctuaryFrameTrace::current : 0};
     // sanctuary: frame generation: the interpolated frame first, the real one half a real
     // frame interval later (the display needs twice the game's frame rate for this to help).
     using Clock = std::chrono::steady_clock;
@@ -978,6 +980,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // sanctuary: a minimized window has no pixels on Windows (0x0); keep the swapchain and skip
     // presenting until the window is restored.
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
+        SanctuaryFrameTrace::Mark(L"minimized");
         free_frame();
         return;
     }
@@ -989,16 +992,19 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 
     const auto acquire_start = std::chrono::steady_clock::now();
+    SanctuaryFrameTrace::Mark(L"acquire_begin");
     if (!swapchain.AcquireNextImage()) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
+            SanctuaryFrameTrace::Mark(L"acquire_failed");
             free_frame();
             return;
         }
     }
 
+    SanctuaryFrameTrace::Mark(L"acquire_end");
     const auto acquire_end = std::chrono::steady_clock::now();
 
     // Reset fence for queue submission. Do it here instead of GetRenderFrame() because we may
@@ -1130,13 +1136,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
+    SanctuaryFrameTrace::Mark(L"flush_begin");
     scheduler.Flush(info);
+    SanctuaryFrameTrace::Mark(L"flush_end");
 
     // Present to swapchain.
     const auto present_start = std::chrono::steady_clock::now();
     {
         std::scoped_lock present_lock{PresentQueueMutex(instance)};
-        if (!swapchain.Present() && window.GetWidth() != 0 && window.GetHeight() != 0) {
+        SanctuaryFrameTrace::Mark(L"swap_begin");
+        const bool presented = swapchain.Present();
+        SanctuaryFrameTrace::Mark(L"swap_end");
+        if (!presented && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
@@ -1155,7 +1166,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // sanctuary: without V-Sync, the next frame's image is acquired now; AcquireNextImage then
     // waits for it (GitHub #110).
     const auto ahead_start = std::chrono::steady_clock::now();
+    SanctuaryFrameTrace::Mark(L"ahead_begin");
     swapchain.AcquireAhead();
+    SanctuaryFrameTrace::Mark(L"ahead_end");
     if (g_present_stats.on) {
         g_present_stats.ahead_ns += PresentStats::Since(ahead_start);
     }
@@ -1167,10 +1180,12 @@ Frame* Presenter::GetRenderFrame() {
     const auto waited = std::chrono::steady_clock::now();
     {
         std::unique_lock lock{free_mutex};
+        SanctuaryFrameTrace::Mark(L"pool_wait");
         free_cv.wait(lock, [this] { return !free_queue.empty(); });
         LOG_DEBUG(Render_Vulkan, "Got render frame, remaining {}", free_queue.size() - 1);
 
         // Take the frame from the queue
+        SanctuaryFrameTrace::Mark(L"pool_ready");
         frame = free_queue.front();
         free_queue.pop();
     }
@@ -1179,7 +1194,9 @@ Frame* Presenter::GetRenderFrame() {
     vk::Result result{};
 
     const auto wait = [&]() {
+        SanctuaryFrameTrace::Mark(L"fence_wait");
         result = device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max());
+        SanctuaryFrameTrace::Mark(L"fence_end");
         return result;
     };
 

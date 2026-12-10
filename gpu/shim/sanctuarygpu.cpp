@@ -14,6 +14,7 @@
 #include <boost/asio/io_context.hpp>
 #include "common/polyfill_thread.h"
 #include "video_core/renderdoc.h"
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -50,6 +51,8 @@ int32_t* runtime_errno(void);
 void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate);
 // runtime.c: exit counters (and the ISA site report), as on the guest's own exit
 void runtime_report(void);
+// runtime_savedata.c: 1 while the game is saving (save data mounted for writing)
+int runtime_savedata_busy(void);
 }
 
 Frontend::WindowSDL* g_window = nullptr;
@@ -246,6 +249,17 @@ extern "C" int sanctuarygpu_init(const SanctuaryGpuConfig* config) {
             SDL_Delay(2);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        // GitHub #129: closing the window or the menu's "Quit game"
+        // never cuts a save short. The game keeps running until it unmounts its save data (an
+        // autosave takes well under a second); 30 s is the most it waits.
+        if (runtime_savedata_busy()) {
+            std::printf("Quit: waiting for the game to finish saving\n");
+            std::fflush(stdout);
+            for (int waited = 0; waited < 3000 && runtime_savedata_busy(); ++waited) {
+                SDL_Delay(10);
+            }
+            std::printf("Quit: %s\n", runtime_savedata_busy() ? "the save did not finish in 30 s" : "save done");
+        }
         runtime_report();
         std::fflush(stdout);
         std::_Exit(0);
@@ -376,20 +390,20 @@ extern "C" void sanctuarygpu_request_screenshot(void) {
     VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly);
 }
 
+extern "C" void sanctuarygpu_invitations_set(const char* const* senders, int count) {
+    std::vector<std::string> list;
+    for (int i = 0; senders && i < count; ++i) {
+        list.emplace_back(senders[i]);
+    }
+    SanctuaryOverlay::SetInvitations(list);
+}
+
+extern "C" int sanctuarygpu_invitations_requested(void) {
+    return SanctuaryOverlay::TakeInvitationRequest();
+}
+
 extern "C" void sanctuarygpu_notice(const char* utf8) {
     SanctuaryOverlay::ShowNotice(utf8, 5000);
-}
-
-extern "C" void sanctuarygpu_overlay_banner(const char* utf8) {
-    SanctuaryOverlay::SetBanner(utf8);
-}
-
-extern "C" void sanctuarygpu_overlay_capture_input(int on) {
-    SanctuaryOverlay::SetBannerCapture(on != 0);
-}
-
-extern "C" void sanctuarygpu_add_event_filter(int (*filter)(const void*, void*)) {
-    SanctuaryOverlay::AddEventFilter(filter);
 }
 
 extern "C" int sanctuarygpu_mouse_prompt_distance(void) {
@@ -422,6 +436,8 @@ extern "C" int sanctuarygpu_text_input_begin(const char* initial, const char* pr
     return 1;
 }
 
+static std::atomic<int> choice_serial{0};
+
 extern "C" int sanctuarygpu_choice_begin(const char* title, const char* const* items, const char* const* images,
                                     int count, int focus) {
     if (!g_window || count <= 0) return 0;
@@ -434,7 +450,11 @@ extern "C" int sanctuarygpu_choice_begin(const char* title, const char* const* i
     }
     SanctuaryOverlay::BeginChoice(title ? title : "", std::vector<std::string>(items, items + count),
                              std::move(pictures), focus);
-    return 1;
+    return ++choice_serial;
+}
+
+extern "C" int sanctuarygpu_choice_serial(void) {
+    return choice_serial.load();
 }
 
 extern "C" int sanctuarygpu_choice_poll(void) {

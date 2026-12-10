@@ -129,6 +129,39 @@
         </PatchList>
         <Target Name="limiter" Address="0x0063550d" Pattern="0f 4f cb 8d 81 d0 07 00 00 01 c9 99 f7 f9 89 c3" At="0"/>
     </Metadata>
+    <!-- 240 FPS (Graphics > Frame rate 240, any sanctuary.ini frame_rate from 201 to 240; GitHub #123).
+         The same entry asking the second limiter for 250: (250 + 2000) / 500 = 4 ms, up to 250 FPS,
+         so the Frame Limiter's own wait (4170 us at 240) sets the rate. 223 would do the same; 250
+         names the ceiling. run.py adds it, with the cloth time step below, for rates above 200,
+         and never the 200 entry with it.
+         Cloth time step: 0x37980 (1.47 eboot) keeps the cloth simulation's step at [obj+0x30c]:
+             step = 0.9 * [obj+0x310] + (dt < 0.005 ? 0.0005 : 0.1 * min(dt, 1/60))
+         (0.005 at 0xfcd31c, read by the vcmpltss; 0.0005 at 0xfcd320, loaded into xmm3). A frame
+         shorter than 5 ms still counts as 5, so above 200 FPS cloth (capes, banners) runs faster
+         than real time: 20% at 240. 0x3a1d0 is the same function with its own copy of the
+         constants. The entry points the two loads of each at its own constants, 0.004 and 0.0004
+         (a 4 ms floor: the second limiter above never lets a frame be shorter), so the game's
+         constants stay as they are. The displacements are left open in the signatures; the two
+         copies are told apart by the padding before them (12 nops after a call, 15 after a ret),
+         so the entry is checked for the 1.47 eboot only: elsewhere it is left out and cloth runs
+         a little fast above 200 FPS. -->
+    <Metadata Title="Diablo III" Name="Max Foreground FPS - 250" Note="Graphics &gt; Frame rate above 200 FPS: the game's second frame limiter (the PC game's Max Foreground FPS) is asked for 250, so the Frame Limiter's own rate (240) is what holds." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x006341fb" Value="b8fa000000" Pattern="e8 ?? ?? ?? ?? 48 89 c7 e8 ?? ?? ?? ?? 85 c0 74 ?? e8 ?? ?? ?? ?? 48 89 c7 e8 ?? ?? ?? ?? 48 8d 3d ?? ?? ?? ?? 89 c6 e8 ?? ?? ?? ??" At="25"/>
+        </PatchList>
+        <Target Name="limiter" Address="0x0063550d" Pattern="0f 4f cb 8d 81 d0 07 00 00 01 c9 99 f7 f9 89 c3" At="0"/>
+    </Metadata>
+    <Metadata Title="Diablo III" Name="Cloth Time Step - 4 ms" Note="Graphics &gt; Frame rate above 200 FPS: cloth (capes, banners) steps by frames as short as 4 ms instead of at least 5 ms, so it keeps real time up to 250 FPS." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x177b840" Value="6f12833b17b7d139" Target="cloth_floor"/>
+            <Line Type="bytes" Address="0x004379a2" Value="{rel:cloth_add:0}" Pattern="e8 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 55 48 89 e5 53 50 48 89 fb e8 ?? ?? ?? ?? c5 fa 10 83 0c 03 00 00 c5 fa 10 15 ?? ?? ?? ?? c5 fa 10 1d ?? ?? ?? ?? c5 fa 10 8b 10 03 00 00 48 8d 7b 18 48 8d b3 98 02 00 00 c5 f2 59 0d ?? ?? ?? ?? c5 ea 5d d0 c5 fa c2 05 ?? ?? ?? ?? 01" At="51"/>
+            <Line Type="bytes" Address="0x004379c9" Value="{rel:cloth_floor:1}" Pattern="e8 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 55 48 89 e5 53 50 48 89 fb e8 ?? ?? ?? ?? c5 fa 10 83 0c 03 00 00 c5 fa 10 15 ?? ?? ?? ?? c5 fa 10 1d ?? ?? ?? ?? c5 fa 10 8b 10 03 00 00 48 8d 7b 18 48 8d b3 98 02 00 00 c5 f2 59 0d ?? ?? ?? ?? c5 ea 5d d0 c5 fa c2 05 ?? ?? ?? ?? 01" At="90"/>
+            <Line Type="bytes" Address="0x0043a1f2" Value="{rel:cloth_add:0}" Pattern="c3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 55 48 89 e5 53 50 48 89 fb e8 ?? ?? ?? ?? c5 fa 10 83 0c 03 00 00 c5 fa 10 15 ?? ?? ?? ?? c5 fa 10 1d ?? ?? ?? ?? c5 fa 10 8b 10 03 00 00 48 8d 7b 18 48 8d b3 98 02 00 00 c5 f2 59 0d ?? ?? ?? ?? c5 ea 5d d0 c5 fa c2 05 ?? ?? ?? ?? 01" At="50"/>
+            <Line Type="bytes" Address="0x0043a219" Value="{rel:cloth_floor:1}" Pattern="c3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 55 48 89 e5 53 50 48 89 fb e8 ?? ?? ?? ?? c5 fa 10 83 0c 03 00 00 c5 fa 10 15 ?? ?? ?? ?? c5 fa 10 1d ?? ?? ?? ?? c5 fa 10 8b 10 03 00 00 48 8d 7b 18 48 8d b3 98 02 00 00 c5 f2 59 0d ?? ?? ?? ?? c5 ea 5d d0 c5 fa c2 05 ?? ?? ?? ?? 01" At="89"/>
+        </PatchList>
+        <Cave Name="cloth_floor" Size="8"/>
+        <Target Name="cloth_add" Cave="cloth_floor" At="4"/>
+    </Metadata>
     <Metadata Title="Diablo III" Name="Text Size - Layout Size" Note="Text is drawn at the font size its layout measured: the largest one at or below the size asked for (the game drew the next larger one, so at 800 or 900 lines text overflowed its box). Applied by run.py at render resolutions other than 1080 and 2160 lines." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
             <Line Type="bytes" Address="0x00601fa3" Value="7414c5fa105054c5f82ec27215c5f82ed173264889c6ffc24883c05839ca72ddeb094885f6480f44f06690" Pattern="66 0f 1f 44 00 00 85 58 20 74 1a c5 fa 10 50 54 c5 f8 2e c2 72 06 c5 f8 2e d1 73 26 48 89 c6 c5 f8 2e d0 73 0c ff c2 48 83 c0 58 39 ca 72 d7 eb 03 48 89 c6 31 c0" At="9"/>
@@ -214,6 +247,69 @@
         <PatchList>
             <Line Type="bytes" Address="0x0042e296" Value="6690" Pattern="be 11 00 00 00 48 89 df e8 ?? ?? ?? ?? 85 c0 74 28 41 8b be 38 01 00 00 31 f6 e8 ?? ?? ?? ?? 48 8d bd 00 ff ff ff" At="15"/>
         </PatchList>
+    </Metadata>
+    <Metadata Title="Diablo III" Name="Quit Game in Main Menu" Note="The main menu gets a Quit entry below More (GitHub #129): the PS4 demo's own Quit item, labelled with the pause menu's translated &quot;Quit&quot;, with the game's own confirmation. Accepting asks the port to close the game the safe way (it waits for an autosave in progress). Import Save, which needs PlayStation Network and warns that it erases every hero, leaves the menu." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <!-- The menu items' visibility switch: Import Save (20) hidden; the demo's Quit (22) takes Import
+                 Save's own case, which (next line) now asks for the main menu (0) instead of More (1). -->
+            <Line Type="bytes" Address="0x01412930" Value="adcc2effadcc2effdecd2eff" Pattern="ba cd 2e ff 0f cd 2e ff de cd 2e ff ad cc 2e ff ad cc 2e ff ad cc 2e ff ad cc 2e ff 0f cd 2e ff 9a cc 2e ff" At="8"/>
+            <Line Type="bytes" Address="0x006ff6c1" Value="00" Pattern="c1 e9 cf fe ff ff 41 83 fe 01 0f 94 c1 e9 c3 fe ff ff 31 c9" At="9"/>
+            <!-- Its label: ConsolePause:Quit (every language has it) instead of ConsoleDemo:QuitDemo. -->
+            <Line Type="bytes" Address="0x006ff4ac" Value="ecd2cd00" Pattern="48 8d 35 c5 36 d1 00 eb 61 48 8d 35 fb 36 d1 00 eb 58 48 8d 35 07 37 d1" At="12"/>
+            <!-- The confirmation's accept callback: exit(0x5155) through the game's own exit import, which the
+                 port turns into its safe quit, instead of the demo's event (it faults in the full game). -->
+            <Line Type="bytes" Address="0x007082e0" Value="bf55510000 e9{rel:exitstub:0}" Pattern="8b 17 bf 1d 00 00 00 31 f6 31 c9 e9 ?? ?? ?? ?? c3" At="0"/>
+        </PatchList>
+        <!-- exitstub: the game's exit import (its PLT entry), found from the exit call that ends _start. -->
+        <Target Name="exitstub" Address="0x0040142b" Pattern="89 c3 89 df e8 ?? ?? ?? ?? 89 df e8 ?? ?? ?? ??" At="12" Ref="1" Tail="0"/>
+    </Metadata>
+    <!-- The same for 1.00 (US disc), whose main menu has 19 items: Import Save 14, the demo's Quit 16. Visibility
+         switch at 0x251dee (table 0x251f40): Import Save hidden (the case that returns 0), Quit sent to the
+         "(eax = 0) == menu" end of the default case, 0x251e32, so it shows in the main menu (0). Label switch at
+         0x251c42: item 16's lea points at ConsolePause:Quit. The confirmation (0x253fe0) accepts with 0xca43f0,
+         the demo's event 0x14. -->
+    <Metadata Title="Diablo III" Name="Quit Game in Main Menu" Note="The main menu gets a Quit entry below More (GitHub #129), for the 1.00 game." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <Line Type="bytes" Address="0x00651f78" Value="fafefffffafefffff2feffff" Pattern="c7 fe ff ff fa fe ff ff 12 ff ff ff 33 ff ff ff 54 ff ff ff 81 ff ff ff e8 fe ff ff e8 fe ff ff e8 fe ff ff e8 fe ff ff af ff ff ff e8 fe ff ff ca ff ff ff e8 fe ff ff f1 ff ff ff fa fe ff ff fa fe ff ff fa fe ff ff fa fe ff ff" At="56"/>
+            <Line Type="bytes" Address="0x00651d19" Value="7acab800" Pattern="48 8d 35 2e c5 b8 00 eb 3d 48 8d 35 64 c5 b8 00 eb 34 48 8d 35 70 c5 b8 00 eb 2b" At="12"/>
+            <Line Type="bytes" Address="0x010a43f0" Value="bf55510000 e9{rel:exitstub:0}" Pattern="8b 17 bf 14 00 00 00 31 f6 31 c9 e9 ?? ?? ?? ?? c3" At="0"/>
+        </PatchList>
+        <!-- exitstub: the game's exit import (its PLT entry), found from the exit call that ends _start. -->
+        <Target Name="exitstub" Address="0x0040151b" Pattern="89 c3 89 df e8 ?? ?? ?? ?? 89 df e8 ?? ?? ?? ??" At="12" Ref="1" Tail="0"/>
+    </Metadata>
+    <!-- A New Dawn after Act IV (GitHub #108). Killing Diablo in the console campaign asks for cinematic
+         400, Act V's "The Shadow of Death" (message handler 0x25ff82 -> play 0xabb10 with id 400 and the
+         no-logo flag), and never for Act IV's outro, Cinematic_5_Outro.ogv ("A New Dawn"), which only the
+         Cinematics menu plays (outro 0xab770: act IV -> Cinematic_5_Outro, act V -> each class's ending).
+         The call to play (0x25ff95) goes to ndcave first: for id 400 while the current act (0x54eda0, act
+         x 100) is still Act IV (300), it plays the outro (0xac1c0, isRoS 0) with ndchain as its end
+         callback, which then plays cinematic 400 as the game would have; anything else goes on to play
+         unchanged. Starting Act V from the menu is already Act V, so it is left alone. Not seen in game
+         (needs the Diablo fight): off by default. -->
+    <Metadata Title="Diablo III" Name="A New Dawn after Act IV" Note="Plays Act IV's ending cinematic, A New Dawn, after Diablo is defeated and before Act V's The Shadow of Death; the console version skips it (GitHub #108). Experimental: not yet seen in a full playthrough." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Value="81ff90010000 7526 575651 e8{rel:act:0} 595e5f 3d2c010000 7514 890d{rel:ndsaved:0} 31ff 488d35{rel:ndchain:0} e9{rel:outro:0} 31d2 e9{rel:play:0} 8b0d{rel:ndsaved:0} bf90010000 be01000000 31d2 e9{rel:play:0}" Target="ndcave"/>
+            <Line Type="bytes" Address="0x0065ff96" Value="{rel:ndcave:0}" Pattern="81 fb 90 01 00 00 89 df 44 89 f1 0f 94 c0 31 d2 0f b6 f0 e8 ?? ?? ?? ??" At="20"/>
+        </PatchList>
+        <Cave Name="ndcave" Size="76"/>
+        <Cave Name="ndsaved" Size="4" Region="data"/>
+        <Target Name="ndchain" Cave="ndcave" At="53"/>
+        <Target Name="play" Address="0x004abb10" Pattern="81 fb 90 01 00 00 89 df 44 89 f1 0f 94 c0 31 d2 0f b6 f0 e8 ?? ?? ?? ??" At="20" Ref="1" Tail="0"/>
+        <Target Name="act" Address="0x0094eda0" Pattern="e8 ?? ?? ?? ?? 89 c3 48 8d 05 ?? ?? ?? ?? 4c 8d 35 ?? ?? ?? ?? 81 fb 90 01 00 00" At="1" Ref="1" Tail="0"/>
+        <Target Name="outro" Address="0x004ac1c0" Pattern="0f b6 f8 4c 89 f6 48 81 c4 70 03 00 00 5b 41 5c 41 5e 41 5f 5d e9 ?? ?? ?? ??" At="22" Ref="1" Tail="0"/>
+    </Metadata>
+    <!-- The same for 1.00: play 0x723a0 called at 0x1cda9b, act 0x429d60, outro 0x72a20. -->
+    <Metadata Title="Diablo III" Name="A New Dawn after Act IV" Note="Plays Act IV's ending cinematic, A New Dawn, after Diablo is defeated and before Act V's The Shadow of Death; the console version skips it (GitHub #108). Experimental: not yet seen in a full playthrough. (1.00)" Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Value="81ff90010000 7526 575651 e8{rel:act:0} 595e5f 3d2c010000 7514 890d{rel:ndsaved:0} 31ff 488d35{rel:ndchain:0} e9{rel:outro:0} 31d2 e9{rel:play:0} 8b0d{rel:ndsaved:0} bf90010000 be01000000 31d2 e9{rel:play:0}" Target="ndcave"/>
+            <Line Type="bytes" Address="0x005cda9c" Value="{rel:ndcave:0}" Pattern="81 fb 90 01 00 00 0f 94 c0 0f b6 f0 89 df 31 d2 44 89 f1 e8 ?? ?? ?? ??" At="20"/>
+        </PatchList>
+        <Cave Name="ndcave" Size="76"/>
+        <Cave Name="ndsaved" Size="4" Region="data"/>
+        <Target Name="ndchain" Cave="ndcave" At="53"/>
+        <Target Name="play" Address="0x004723a0" Pattern="81 fb 90 01 00 00 0f 94 c0 0f b6 f0 89 df 31 d2 44 89 f1 e8 ?? ?? ?? ??" At="20" Ref="1" Tail="0"/>
+        <Target Name="act" Address="0x00829d60" Pattern="e8 ?? ?? ?? ?? 41 89 c6 48 8d 05 ?? ?? ?? ?? 48 8d 1d ?? ?? ?? ?? 41 81 fe 90 01 00 00" At="1" Ref="1" Tail="0"/>
+        <Target Name="outro" Address="0x00472a20" Pattern="41 81 fe 90 01 00 00 0f 94 c0 0f b6 f8 48 89 de e8 ?? ?? ?? ??" At="17" Ref="1" Tail="0"/>
     </Metadata>
     <Metadata Title="Diablo III" Name="Disable hit flash" Note="Suppresses the flash when something is hit." Author="aug0ustus" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
@@ -568,6 +664,144 @@
             <Line Type="bytes" Address="0x896370" Value="31c0c3" Pattern="55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 78 07 00 00 4c 8b 25 ?? ?? ?? ?? 4c 8d 2d ?? ?? ?? ?? 31 db 41 89 f6 41 89 ff 49 8b 04 24 48 89 45 d0 41 f6 45 00 01" At="0"/>
         </PatchList>
     </Metadata>
+    <!-- Infinite resource and infinite health: formula cheats like the movement speed above (the attribute
+         table's formula texts, eboot 0x749xxx-0x76xxxx, each loaded by a lea the patch points at a copy in a
+         cave). Nothing of them is saved: formula attributes are worked out from the saved ones each time.
+         "Pin(TeamID - 1, 0, 1) * Pin(3 - TeamID, 0, 1)" is 1 only for team 2 (heroes, their followers and pets); TeamID#NONE in the formulas that
+         take a parameter (the resource or damage type), whose plain names would read TeamID of that type.
+         Infinite resource: Resource_Cost_Reduction_Percent_Total (lea 0x758851, attribute 0x2e3) is 1 for
+         heroes (skills cost nothing) and Resource_Regen_Total (lea 0x74d519) gets 100000 per second more, so
+         the globe stays full whatever spends it. Infinite health: Armor_Total (lea 0x74aef0) gets 1e9 and
+         Resistance_Total (lea 0x74c073) 1e8 for every damage type: damage taken is cut by armor / (armor +
+         50 * monster level) and the same for resistance with 5 * level, so a hit keeps a few millionths of
+         itself. Tried in game (level 1 hero, Character Details): Armor 16 became 1.000.000.0xx, every
+         resistance 100.000.000, Mana cost reduced 100% and Mana regeneration 100.032 per second. A third
+         formula, Hitpoints_Regen_Per_Second_Total (lea 0x74ccb6, its entry flags 0 where the others have
+         0x88), was left out: the sheet's Life per second stayed 0 with it. -->
+    <Metadata Title="Diablo III" Name="Cheat: Infinite resource" Note="Skills cost no resource (mana, fury, spirit, hatred, discipline, wrath, arcane power, essence) and the resource refills at once." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="utf8" Address="0x177b500" Value="1.0 - ((1.0 - Resource_Cost_Reduction_Percent) * (1.0 - Resource_Cost_Reduction_Percent_All#NONE)) * (1 - Pin(TeamID#NONE - 1, 0, 1) * Pin(3 - TeamID#NONE, 0, 1))" Target="res_cost_formula"/>
+            <Line Type="bytes" Address="0xb58854" Value="{rel:res_cost_formula:0}" Pattern="48 8d 05 ?? ?? ?? ?? c6 05 ?? ?? ?? ?? 88 c7 05 ?? ?? ?? ?? e3 02 00 00" At="3"/>
+            <Line Type="utf8" Address="0x177b600" Value="(Resource_Regen_Stop_Regen ? 0 : Resource_Regen_Per_Second * (1 + Resource_Regen_Bonus_Percent) + (Resource_Regen_Percent_Per_Second * Resource_Max_Total)) + 100000 * Pin(TeamID#NONE - 1, 0, 1) * Pin(3 - TeamID#NONE, 0, 1)" Target="res_regen_formula"/>
+            <Line Type="bytes" Address="0xb4d51c" Value="{rel:res_regen_formula:0}" Pattern="48 89 05 ?? ?? ?? ?? 48 8d 05 5c 13 91 00 c6 05 ?? ?? ?? ?? 88" At="10"/>
+        </PatchList>
+        <Cave Name="res_cost_formula" Size="163"/>
+        <Cave Name="res_regen_formula" Size="223"/>
+    </Metadata>
+    <Metadata Title="Diablo III" Name="Cheat: Infinite health" Note="The hero takes next to no damage: huge armor and resistances (they show on the character sheet, the toughness shows 0). Followers and pets too." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="utf8" Address="0x177b700" Value="FLOOR((Armor + Armor_Item_Total + Strength_Total + Dexterity_Total) * (Armor_Bonus_Percent + 1)) + 1000000000 * Pin(TeamID - 1, 0, 1) * Pin(3 - TeamID, 0, 1)" Target="hp_armor_formula"/>
+            <Line Type="bytes" Address="0xb4aef3" Value="{rel:hp_armor_formula:0}" Pattern="48 89 05 ?? ?? ?? ?? 48 8d 05 a6 28 91 00 c6 05" At="10"/>
+            <Line Type="utf8" Address="0x177b800" Value="(Resistance + Resistance_All#NONE + Resistance_From_Intelligence#NONE) * ((Resistance_Percent_All#NONE + Resistance_Percent + 1)) + 100000000 * Pin(TeamID#NONE - 1, 0, 1) * Pin(3 - TeamID#NONE, 0, 1)" Target="hp_resist_formula"/>
+            <Line Type="bytes" Address="0xb4c076" Value="{rel:hp_resist_formula:0}" Pattern="48 8d 0d 3c 1e 91 00 c5 f8 57 c0 48 8d 05" At="3"/>
+        </PatchList>
+        <Cave Name="hp_armor_formula" Size="158"/>
+        <Cave Name="hp_resist_formula" Size="200"/>
+    </Metadata>
+    <!-- No durability loss: 0x5b76f0 answers whether an item loses durability (0 when the hero's
+         Player_All_Items_Indestructible, attribute 1216, is set, or for some items and debug states; else
+         whether attribute 57 is above 9). The durability change 0x58e960 skips a loss when it answers 0, and
+         so do the loss on death (0x974df0) and the client's warning (0x4b1487). The patch makes it answer 0
+         (xor eax,eax; ret): items keep their durability, repairs still work. Nothing new is saved. -->
+    <Metadata Title="Diablo III" Name="Cheat: No durability loss" Note="Equipped items never lose durability, in fights or on death." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x9b76f0" Value="31c0c3" Pattern="55 48 89 e5 41 56 53 49 89 fe e8 ?? ?? ?? ?? 31 db f6 40 04 40 75 35 bf 15 00 00 00 e8 ?? ?? ?? ?? 85 c0 75 27 be c0 f4 ff ff" At="0"/>
+        </PatchList>
+    </Metadata>
+    <!-- Permanent Nephalem Glory (GitHub #145): the console's power globes give the Nephalem Glory buff
+         (power Console_PowerGlobe_v2_x1, SNO 365919), whose time runs out unless more globes are picked up.
+         A buff is made by 0xad7fc0, which fills its record (r12+rbx) from the request in r13 (+4 the power)
+         and keeps its length in ticks at +0x70 (0xad9cfb, after its start tick at +0x68); the buff ends
+         once the tick passes start + length. The patch jumps from that store to a cave that writes
+         0x20000000 ticks (about 100 days at 60 a second) for a glory buff, so the game keeps the buff and
+         all it gives as if the globe was just picked up. Taking the buff off is left alone: it still goes
+         at death or at the end of the game, until the next globe. -->
+    <Metadata Title="Diablo III" Name="Cheat: Permanent Nephalem Glory" Note="Once you pick up a power globe, its Nephalem Glory never runs out (until death or the end of the game)." Author="SanctuaryPort" PatchVer="1.1" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Value="41817d045f950500 7505 b900000020 41894c1c70 498b4d28 e9{rel:gloryrest:0}" Target="glory_cave"/>
+            <Line Type="bytes" Address="0x00ed9cfb" Value="e9{rel:glory_cave:0} 0f1f4000" Pattern="49 8b 45 10 41 89 44 1c 48 48 c1 e8 20 48 8b 8d ?? ?? ?? ?? 41 89 4c 1c 70 49 8b 4d 28 41 89 4c 1c 74 48 c1 e9 20 45 89 74 1c 68" At="20"/>
+        </PatchList>
+        <Cave Name="glory_cave" Size="29"/>
+        <Target Name="gloryrest" Address="0x00ed9d04" Pattern="49 8b 45 10 41 89 44 1c 48 48 c1 e8 20 48 8b 8d ?? ?? ?? ?? 41 89 4c 1c 70 49 8b 4d 28 41 89 4c 1c 74 48 c1 e9 20 45 89 74 1c 68" At="29"/>
+    </Metadata>
+    <!-- Development Hell and Quality Well (GitHub #147): Act I's secret levels have their portals
+         (the fourth crypt in the Cemetery of the Forsaken, the well) placed in the world, each with a Lua
+         script that runs when it spawns: Script\dev_hell_percent.scr (SNO 222710) and
+         Script\QA_well_percent.scr (SNO 230287), in ServerCommon.cpk. In a campaign game both delete their
+         portal; in an adventure game QA_well_percent deletes it when 0.0 <= a random float (always) and
+         dev_hell_percent keeps it only when the random float is <= 0.0 (never). An actor's script is made by
+         0x9dbe60 (edi = the script SNO), which returns the script's id or -1 when the actor has none
+         (0x9dbdd9 then goes on without one). The patch jumps from its entry to a cave that returns -1 for
+         these two scripts, so the portals stay, and otherwise runs the 6 bytes it replaced. -->
+    <Metadata Title="Diablo III" Name="Cheat: Development Hell and Quality Well" Note="The portals of Act I's secret levels, Development Hell (a crypt in the Cemetery of the Forsaken) and the Quality Well, are always there." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Value="81ff8f830300 7413 81fff6650300 740b 554889e5 4157 e9{rel:secretrest:0} b8ffffffff c3" Target="secret_cave"/>
+            <Line Type="bytes" Address="0x00ddbe60" Value="e9{rel:secret_cave:0} 90" Pattern="55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 38 48 8b 1d ?? ?? ?? ?? 41 89 fd 48 8d 7d c0 48 89 55 b0 41 89 f4 48 8b 03 48 89 45 d0 e8 ?? ?? ?? ?? bf 23 00 00 00" At="0"/>
+        </PatchList>
+        <Cave Name="secret_cave" Size="33"/>
+        <Target Name="secretrest" Address="0x00ddbe66" Pattern="55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 38 48 8b 1d ?? ?? ?? ?? 41 89 fd 48 8d 7d c0 48 89 55 b0 41 89 f4 48 8b 03 48 89 45 d0 e8 ?? ?? ?? ?? bf 23 00 00 00" At="6"/>
+    </Metadata>
+    <!-- Gold is not spent: every change of a currency goes through 0x4f9f60 (player, rsi = amount, signed;
+         edx = currency, 0 gold; ecx = reason), which refuses a change that would leave less than 0 and then
+         adds the amount (0x58cbd0, rdx = amount). The patch calls a cave in place of the three moves that
+         load 0x58cbd0's arguments (mov rdi,r12; mov esi,r15d; mov rdx,rbx at 0x4f9f95): it does the same
+         and turns rdx into 0 when the currency is gold and the amount is below 0, keeping the flags of the
+         test rbx,rbx before it (pushf/popf), which the setg after it reads. So gold is still needed (the
+         refusal comes first) but never taken: buying, repairs, crafting, gem upgrades and the like cost
+         nothing. Gold only grows the way it always does, so the amount saved never leaves its range (unlike
+         writing a huge number into memory, which broke saves, GitHub #116). Other currencies (blood shards,
+         materials) are spent as usual. -->
+    <Metadata Title="Diablo III" Name="Cheat: Gold is never spent" Note="Buying, repairing, crafting and the like still need the gold but do not take it. Your gold never goes down (and never goes past what the save can hold)." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x177ba00" Value="4c89e7 4489fe 4889da 9c 4585ff 7507 4885db 7902 31d2 9d c3" Target="gold_cave"/>
+            <Line Type="bytes" Address="0x8f9f95" Value="e8{rel:gold_cave:0} 0f1f4000" Pattern="48 01 d9 48 85 d9 78 37 48 85 db 4c 89 e7 44 89 fe 48 89 da 0f 9f c0" At="11"/>
+        </PatchList>
+        <Cave Name="gold_cave" Size="24"/>
+    </Metadata>
+    <!-- Monster density (GitHub #145, #107): the server's spawn of one spawn item of a level area's
+         population (eboot 0xa96f40; its checks print "Spawn count has an invalid range: %d to %d") rolls how
+         many to place between the item's minimum and maximum (+0xc, +0x10), scales that by the item's and
+         the area's density for monster items (item type 1 at +0, from level 24) and then places them one at
+         a time in a loop (0x9afdf0, ebx times, from 0xa97270). The patch calls a cave in place of the
+         instructions that finish the count (test eax,eax; setne al; movzx eax,al; add ebx,eax at 0xa9725c):
+         it does the same and, for a monster item ([r13] = 1), multiplies the count by the chosen factor
+         (imul ebx,ebx,density), but only when the monster is an ordinary one: the third argument (r15, the
+         monster's data) holds its rank at +0x80, 0 for ordinary monsters (seen in game), 2 for rares (the
+         check at 0xa971dc: "Only 1 rare monster allowed per spawn group"). Rares, keywardens and other
+         ranked monsters placed by population items were doubled too before (GitHub #145). Champion packs
+         have their own spawn (sSpawnChampionPack) and keep their number. Nothing is saved: the areas are
+         made again for each game. -->
+    <Metadata Title="Diablo III" Name="Cheat: Monster density" Params="density" Note="More monsters in every area: each group of ordinary monsters is placed several times." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x177bb00" Value="85c0 0f95c0 0fb6c0 01c3 41837d0001 750d 4183bf8000000000 7503 6bdb{param:density:u8} c3" Target="density_cave"/>
+            <Line Type="bytes" Address="0xe9725c" Value="e8{rel:density_cave:0} 0f1f440000" Pattern="41 8b 7f 04 e8 ?? ?? ?? ?? 83 f8 01 89 d9 83 d9 ff 85 c9 7e 23 85 c0 0f 95 c0 0f b6 c0 01 c3" At="21"/>
+        </PatchList>
+        <Cave Name="density_cave" Size="31"/>
+        <Presets>
+            <Preset Name="Cheat: Monster density x2" density="2"/>
+            <Preset Name="Cheat: Monster density x3" density="3"/>
+            <Preset Name="Cheat: Monster density x5" density="5"/>
+        </Presets>
+    </Metadata>
+    <!-- Legendary drop rate (GitHub #116): the loot rolls (eboot 0x9cdc7c and 0x9d5c2d; the debug text of
+         0x9ccd00 calls it "Legendary Magic Find Mult") scale the weight of the legendary and set qualities
+         by what 0x9ccf10 returns for the player: 1 + (its legendary find attributes and the difficulty's
+         bonus) * k. The patch jumps from that function's epilogue (add rsp,8; pop rbx; pop rbp; ret at
+         0x9cd009, where both of its paths end) to a cave that multiplies the result by the chosen factor
+         (vmulss with a float kept after the code) and returns the same way. Only the chance of a drop being
+         legendary changes, not what items are or how many drop; nothing new is saved. -->
+    <Metadata Title="Diablo III" Name="Cheat: Legendary drop rate" Params="factor" Note="Items that drop are legendary (or set) that many times more often." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x177bc00" Value="c5fa590508000000 4883c408 5b 5d c3 cc {param:factor:f32}" Target="legendary_cave"/>
+            <Line Type="bytes" Address="0xdcd009" Value="e9{rel:legendary_cave:0}" Pattern="c5 fa 58 44 08 08 c5 fa 59 05 ?? ?? ?? ?? c5 fa 58 05 ?? ?? ?? ?? 48 83 c4 08 5b 5d c3" At="22"/>
+        </PatchList>
+        <Cave Name="legendary_cave" Size="20"/>
+        <Presets>
+            <Preset Name="Cheat: Legendary drop rate x2" factor="2"/>
+            <Preset Name="Cheat: Legendary drop rate x5" factor="5"/>
+            <Preset Name="Cheat: Legendary drop rate x10" factor="10"/>
+        </Presets>
+    </Metadata>
     <!-- Mystic only from Act V (GitHub #79). The Mystic is an artisan the account unlocks (crafter
          type 2; its level in the account's crafter data, 0 = locked, is what IsCrafterUnlocked reads:
          eboot 0x773100, [player + type * 0xa08 + 0x52f4]). In the base game only Act V unlocks her: the
@@ -747,6 +981,24 @@
         <Target Name="dl_d" Cave="camdolly" At="180"/>
         <Target Name="lookat" Address="0x634990" Pattern="c5 fa 11 65 cc c5 fa 11 45 d0 e8 ?? ?? ?? ?? 8b 45 d8 48 8d b3 fc 00 00 00 48 8d bb 5c 01 00 00" At="11" Ref="1" Tail="0"/>
     </Metadata>
+    <!-- Far Camera Zoom (sanctuary.ini pc_camera_zoom=far, GitHub #43): the 1.47/1.46 dolly above with 40 units
+         instead of 18 (80 + 40 = 120, between the PC default 98 and the PC wide 129 the game itself uses for
+         local co-op, whose activation frustum covers it). Its own cave; run.py picks one of the two. -->
+    <Metadata Title="Diablo III" Name="Far Camera Zoom" Note="PC Camera Zoom pulled further back (GitHub #43): 40 units along the view instead of 18, about the PC version&#x27;s wide co-op distance (129), for a higher overview." Author="SanctuaryPort" PatchVer="1.2" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Value="c5fa1002 c5fa104a04 c5fa105208 c5fa103d{rel:dl_abs:0} c5f854c7 c5f054cf c5e854d7 c5fa5cd9 c5e054df c5f82f1d{rel:dl_k003:0} 7358 c5f82f05{rel:dl_k045:0} 764e c5f82f05{rel:dl_k070:0} 7344 c5f82f15{rel:dl_k045:0} 763a c5f82f15{rel:dl_k075:0} 7330 c5fa103d{rel:dl_d:0} c5fa59c7 c5f259cf c5ea59d7 c5fa5806 c5f2584e04 c5ea585608 c5fa1106 c5fa114e04 c5fa115608 e9{rel:lookat:0}" Target="camdollyfar"/>
+            <Line Type="bytes" Value="ffffff7f 8fc2f53c 6666e63e 3333333f 0000403f 00002042" Target="dl_abs"/>
+            <Line Type="bytes" Address="0x005eeb0c" Value="{rel:camdollyfar:0}" Pattern="c5 fa 11 65 cc c5 fa 11 45 d0 e8 ?? ?? ?? ?? 8b 45 d8 48 8d b3 fc 00 00 00 48 8d bb 5c 01 00 00" At="11"/>
+        </PatchList>
+        <Cave Name="camdollyfar" Size="184"/>
+        <Target Name="dl_abs" Cave="camdollyfar" At="160"/>
+        <Target Name="dl_k003" Cave="camdollyfar" At="164"/>
+        <Target Name="dl_k045" Cave="camdollyfar" At="168"/>
+        <Target Name="dl_k070" Cave="camdollyfar" At="172"/>
+        <Target Name="dl_k075" Cave="camdollyfar" At="176"/>
+        <Target Name="dl_d" Cave="camdollyfar" At="180"/>
+        <Target Name="lookat" Address="0x634990" Pattern="c5 fa 11 65 cc c5 fa 11 45 d0 e8 ?? ?? ?? ?? 8b 45 d8 48 8d b3 fc 00 00 00 48 8d bb 5c 01 00 00" At="11" Ref="1" Tail="0"/>
+    </Metadata>
     <Metadata Title="Diablo III" Name="PC Camera Zoom" Note="Uses the PC version&#x27;s default, Retro and wide camera observers (distance 98 instead of 80, pitch 42.2 deg instead of 38.2 deg)." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
             <Line Type="bytes" Address="0x005e9045" Value="fd030000" Pattern="55 48 89 e5 85 ff 75 23 e8 ?? ?? ?? ?? 48 89 c7 e8 ?? ?? ?? ?? 89 c7 e8 ?? ?? ?? ?? 85 c0 74 0b bf fa 03 00 00 5d e9 ?? ?? ?? ?? e8 ?? ?? ?? ?? 85 c0 74 0b bf fe 03 00 00 5d e9 ?? ?? ?? ?? bf fc 03 00 00 5d e9 ?? ?? ?? ??" At="53"/>
@@ -762,5 +1014,19 @@
             <Line Type="bytes" Address="0x00569654" Value="7c030000" Pattern="e8 ?? ?? ?? ?? 48 89 c7 e8 ?? ?? ?? ?? 89 c7 e8 ?? ?? ?? ?? 85 c0 74 07 bf 7b 03 00 00 eb 05 bf 7d 03 00 00 e8 ?? ?? ?? ?? 89" At="32"/>
             <Line Type="bytes" Address="0x007cf9b9" Value="7f030000" Pattern="c5 fa 10 83 d8 00 00 00 c5 fa 11 45 d8 c5 fa 10 83 dc 00 00 00 c5 fa 11 45 dc c5 fa 10 83 e0 00 00 00 c5 fa 11 45 e0 bf 81 03 00 00 e8 ?? ?? ?? ?? 48" At="40"/>
         </PatchList>
+    </Metadata>
+    <!-- HP Bar First-Frame Shift Fix (PR #149): UpdateSingleHPBar (eboot 0x38dff0) centers HPBar_Wrapper_%d
+         by calling Move(screen_x - (rect.left + 0.5 * rect.width), screen_y - (rect.top + 0.5 * rect.height))
+         before the wrapper is shown/laid out. When a fresh or previously unused slot has rect=[0,0,0,0]
+         (e.g. when a monster takes slot 0 and bumps the player to slot 1), width and height are 0 on that
+         frame, placing the bar's left edge at screen_x (+36 UI units / +72 px at 1440p to the right) for
+         one frame until the layout sets width=72, height=5. If width < 1.0 or height < 0.5, apply the
+         default half-extent (-36.0, -2.5) to delta before calling Move. -->
+    <Metadata Title="Diablo III" Name="HP Bar First-Frame Shift Fix" Note="Prevents floating health bars from shifting right by half their width on the first frame a pool slot is used (for example when a monster enters the screen and moves the player bar to a new slot)." Author="LeonardoWL037" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <Line Type="bytes" Value="c5fa108390000000 c5fa5c8388000000 c5f82e0544000000 7310 c5fa1006 c5fa5c053a000000 c5fa1106 c5fa108394000000 c5fa5c838c000000 c5f82e0522000000 7312 c5fa104604 c5fa5c0517000000 c5fa114604 488b03 ff6048 0000803f 00001042 0000003f 00002040" Target="hpbar_cave"/>
+            <Line Type="bytes" Address="0x0078e6a9" Value="e8{rel:hpbar_cave:0}90" Pattern="48 8d b5 00 ff ff ff 48 89 df c5 fa 58 85 9c fe ff ff c5 fa 11 95 00 ff ff ff c5 f2 5c c0 c5 fa 11 85 04 ff ff ff 48 8b 03 ff 50 48" At="38"/>
+        </PatchList>
+        <Cave Name="hpbar_cave" Size="108"/>
     </Metadata>
 </Patch>

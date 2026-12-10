@@ -1,7 +1,8 @@
-# Diablo III (CUSA00242) — technical notes
+# Diablo III (PS4) — technical notes
 
-Diablo III on PS4: the Brazilian release CUSA00243 with its 1.47 update (Eternal Collection, client
-2.7.7) and the US Reaper of Souls – Ultimate Evil Edition 1.00 (CUSA00242). This file covers what
+Diablo III on PS4, *Reaper of Souls – Ultimate Evil Edition*: developed on the Brazilian release
+CUSA00243 with its 1.47 update (Eternal Collection, client 2.7.7) and the US 1.00 (CUSA00242); the
+European releases (CUSA00433 / CUSA00434) use the same patches, found by signature. This file covers what
 the port adds on top of the shared runtime (`src/`), GPU core (`gpu/`) and launcher
 (`launcher-rust/`).
 
@@ -30,19 +31,28 @@ installed folders, and reported as installed; a missing file is ignored, a malfo
 startup. The shipped manifest declares the five Diablo III labels for CUSA00242, CUSA00243,
 CUSA00433 and CUSA00434, so entitlements work without the add-on folders.
 
-Online play uses the private Go servers in `online/` and the runtime module in `gpu/online`; the
-launcher's **Multiplayer** page sets the host, ports and player name. `build.sh` builds
-`out/online/libsanctuarynet.so`, and the runtime loads it only when the launcher enables online
-play. The title-auth/bootstrap patch is byte-checked for **CUSA00242 01.46**; other versions stay
-offline. Invitations and shadNet notices are drawn as a banner over the game (the overlay event
-filter lets the invitation dialog take the keyboard/gamepad), and the game's text dialog gets the
-same on-screen keyboard as the d3pc port (D-pad/left stick choose, Cross presses, Options confirms, Circle deletes, Triangle cancels). Season dates
-use `sceRtcGetWin32FileTime`/`sceRtcGetCurrentWin32FileTime`; see
-[online/docs/ONLINE.md](../online/docs/ONLINE.md).
+Online play uses the built-in client described under [Online play on a private server](#online-play-on-a-private-server-experimental-sanctuary_online1).
+The standalone PSN and Demonware servers are in [online/](../online/README.md).
+In the game's text dialog, use the D-pad or left stick to select a key, Cross to press, Options to confirm,
+Circle to delete and Triangle to cancel. Season dates use the runtime's Win32 file time implementation.
 
 Both share their saves (the game keeps them under `CUSA00242`); 1.47 upgrades a 1.00 save after
 asking. Update PKGs keep the game's content type (0x1A): the installer tells them apart by
 param.sfo's CATEGORY `gp` and installs them into `<TITLE_ID>-UPDATE`.
+
+## Data folders
+
+Settings, saves (`user/savedata/`, with `user/savedata_backups/`), logs and generated files live in
+one data folder, which the launcher opens with **Advanced → Files → Port folder**:
+
+- **Linux AppImage:** `~/.local/share/sanctuaryport`, or a `SanctuaryPort-data` folder next to the
+  AppImage (portable mode). The tarball keeps everything in its own `SanctuaryPort-data`.
+- **Windows:** the extracted folder, or a `SanctuaryPort-data` folder next to `SanctuaryPort.exe`
+  (its first start copies the saves and settings you had).
+- **RecompLauncher:** the game's `recompdata` folder, on Linux and Windows. Its first start copies the
+  saves and settings of an earlier RecompLauncher install there (the old folder stays). On Linux, to
+  restore an older RecompLauncher backup, copy its `savedata` folder into `recompdata/user/` by hand.
+- `--data-dir DIR` wins over all of these.
 
 ## Game profile
 
@@ -154,6 +164,18 @@ unless it says so):
 | Interface animation, input repeat, camera smoothing, audio | not read | not known | not known |
 | Work: 40% more frames than at 143 FPS | | more CPU and GPU load, heat and power | without any limiter the title screen alone took 3.6 CPU cores (measured) |
 
+Frame rate 240 FPS (GitHub #123, 240 Hz screens; `frame_rate=240`, or any free rate from 201 to
+240): the Frame Limiter waits 4170 us, and run.py adds two other entries instead of "Max Foreground
+FPS - 200". "Max Foreground FPS - 250" is the same write with 250: `(250 + 2000) / 500` = 4 ms, so the
+second limiter lets up to 250 through and the first one sets the rate. "Cloth Time Step - 4 ms" lowers
+the cloth floor of the table's first row from 5 to 4 ms, so cloth keeps real time at 240 (no frame is
+shorter than the second limiter's 4 whole ms). It is in two copies, 0x37980 and 0x3a1d0, each with its
+own constants (`dt < 0.005 ? 0.0005 : 0.1 * min(dt, 1/60)`); the entry points the two loads of each at
+0.004 and 0.0004 of its own and leaves the game's constants alone. Its signatures tell the copies apart
+by the padding before them, so it is checked for the 1.47 executable only: elsewhere it is skipped and
+cloth runs 1.2 times fast at 240. The other rows hold as written, one step further (stiffer cloth,
+more load).
+
 None of these is a fault of the game's logic, which runs in 60 Hz ticks from the clock. With
 V-Sync on, the game's wait for the GPU after each frame includes the display's vsync (the note on
 `SANCTUARY_VSYNC` in `scripts/game_profiles.py`), so the display sets the pace and 200 can only
@@ -163,7 +185,7 @@ measured.
 Below the window, FSR 1 (`fsr1=1`, launcher Graphics > Upscaling, in-game Image) upscales the
 picture and RCAS sharpens it; a render resolution under 1080p then opens a 1080p window.
 
-FSR 3 (experimental, `temporal_aa=fsr3` in sanctuary.ini; launcher Graphics > Temporal
+FSR 3 (`temporal_aa=fsr3` in sanctuary.ini; launcher Graphics > Temporal
 anti-aliasing, in-game Image) runs on the finished frame at its copy to the display buffer:
 
 - Camera: each scene draw's vertex constant block (2384 bytes) holds its object-to-clip matrix at
@@ -236,6 +258,18 @@ anti-aliasing, in-game Image) runs on the finished frame at its copy to the disp
   a frame, more than the 60 FPS budget has left: real frames drop to 45-53. Stats:
   `SANCTUARY_FRAME_STATS=1`; `SANCTUARY_FG_SHOT_GENERATED=1` screenshots the generated frames.
 - Not done: DLSS (the path exists, untested: no NVIDIA card here).
+- FSR 4 through AMD's FidelityFX SDK (PR #144, Windows only; `temporal_aa=fsr412`, or
+  `fsr412_lite` for handhelds and integrated GPUs; launcher Graphics > Upscaling, in-game Image):
+  the same display path as FSR 3, through AMD's FidelityFX API (`vk_fsr412.cpp`, headers from SDK
+  2.4.0 in `gpu/third_party/ffx_api`). The player puts `amd_fidelityfx_loader_vk.dll` and
+  `amd_fidelityfx_upscaler_vk.dll` from AMD's FidelityFX SDK release (GPUOpen) next to the game;
+  they are not in the repository or the release. They are loaded from the executable's folder
+  (or its `bin\`) only, or from `SANCTUARY_FFX_LOADER_VK` (a full path). The newest FSR 4 provider
+  the loader lists is used (`SANCTUARY_FSR4_VERSION`: the first whose name contains this text;
+  `SANCTUARY_FSR4_LITE=1`: prefer a Lite one; `SANCTUARY_FSR4_ALLOW_FSR3=1`: accept an FSR 3
+  provider when there is no FSR 4 one). Without the loader or an FSR 4 provider (always on Linux,
+  where AMD ships no loader) the setting turns to FSR 3.1 after one frame (`Upscaler: falling back
+  to FSR 3.1` in the log, the reason in the in-game Image tab). Not tested here (no Windows + RDNA 4).
 - Debug: `SANCTUARY_DEBUG_MOTION=1` (motion overlay; toggles 1<<20..23 depth / view z / reprojected
   frame / error map), `SANCTUARY_CAMERA_TRACE=1`, `SANCTUARY_CAMERA_FREEZE=1`,
   `SANCTUARY_DUMP_TRIGGER/_DIR/_FRAMES` (FSR inputs and output as raw files).
@@ -244,7 +278,8 @@ anti-aliasing, in-game Image) runs on the finished frame at its copy to the disp
 
 The profile's `SANCTUARY_MENU_HIDE=vsync,engine_fps,readbacks` leaves out of the in-game menu what the
 profile fixes or the game lacks. Development: `SANCTUARY_OPEN_MENU_AFTER=<seconds>[:<tab>]` opens the
-menu in scripted runs; `SANCTUARY_VIDEO_OUT_SIZE=WxH` changes the size `sceVideoOutGetResolutionStatus`
+menu in scripted runs; `SANCTUARY_CHOICE_ANSWER=<index>` answers every list drawn over the game
+(save list, invitations) with that item 3 s after it opens (`-2`: cancel); `SANCTUARY_VIDEO_OUT_SIZE=WxH` changes the size `sceVideoOutGetResolutionStatus`
 reports (Diablo III ignores it).
 
 ## Local co-op (up to 4 players)
@@ -422,7 +457,46 @@ and `LeftTriggerZoomComponent::Update` switched to the PC slots, `0x3fb`, `0x3fd
 `0x37c`, `0x37f` in 1.00) also brings the PC observers' follow settings, which the console camera
 code does not expect: the view trails the hero, and a teleport leaves it behind for a moment.
 
-## Xbox button icons
+## Quit in the main menu (GitHub #129)
+
+The patch *Quit Game in Main Menu* (on by default; one Metadata for 1.47, one for 1.00) puts a **Quit** entry in the main menu, below *More*.
+It reuses what the PS4 demo build left in the eboot:
+
+- The menu item list has 28 entries (label switch at `0x2ff350`, visibility switch at `0x2ff520`,
+  selection switch at `0x30572c`). Entry 22 is the demo's *Quit Demo*, hidden in the full game. The
+  patch hides entry 20, *Import Save* (it needs PlayStation Network and warns that it erases every
+  hero), and gives entry 22 Import Save's visibility case, changed from "menu 1" (More) to "menu 0"
+  (the main menu): one byte at `0x2ff6c1`.
+- Its label becomes `ConsolePause:Quit` (the pause menu's "Quit", translated in every language)
+  instead of `ConsoleDemo:QuitDemo`.
+- Selecting it opens the game's own `H2OLayout:QuitConfirm` dialog (`0x302cf0`). Its accept callback
+  (`0x3082e0`) posted the demo's event `0x1d`, which faults in the full game. It now calls the game's
+  own `exit` import with status `0x5155`. The runtime's `exit` (`src/runtime.c`, `RUNTIME_QUIT_STATUS`)
+  turns that status into the port's safe quit: it waits up to 30 s for an autosave in progress, then
+  writes the run report and closes. The jump goes to exit's PLT entry, found from the `exit` call
+  that ends `_start` (Target `exitstub`), so no GOT address is written into the patch.
+- 1.00 has the same pieces with 19 entries: *Import Save* is 14 and *Quit Demo* 16 (label switch at
+  `0x251c42`, visibility switch at `0x251dee` with its table at `0x251f40`, selection switch at
+  `0x255b9d`). Entry 14 is sent to the case that returns 0 (hidden), entry 16 to the end of the
+  default case, `cmp eax, ebx; sete al` with eax still 0, which shows it in menu 0. The dialog is
+  built at `0x253fe0`; its accept callback (`0xca43f0`) posted event `0x14` and gets the same exit call.
+- Builds between 1.00 and 1.47 have neither layout's signatures unless they match one of them; there
+  the patch is left out and the menu stays as it was.
+
+## A New Dawn after Act IV (GitHub #108)
+
+Killing Diablo asks for cinematic 400, Act V's *The Shadow of Death* (the message handler at
+`0x25ff82` calls play, `0xabb10`, with id 400), and never for Act IV's outro, `Cinematic_5_Outro.ogv`
+(*A New Dawn*), which only the Cinematics menu plays (`0x157250`; the outro name comes from
+`0xab770`: Act IV -> `Cinematic_5_Outro`, Act V -> each class's ending). The patch *A New Dawn after
+Act IV* (off by default) sends that call to a cave: for id 400 while the current act (`0x54eda0`, act x
+100) is still 300, it plays the outro (`0xac1c0`, not RoS) with an end callback that then plays 400 as
+the game would have. Starting Act V from the menu is already Act V and is left alone; the new hero's
+Act V intro goes through `0x309767`, not this call. 1.00: play `0x723a0` called at `0x1cda9b`, act
+`0x429d60`, outro `0x72a20`. With the patch on, both builds enter and play games normally and other
+cinematics pass through the cave unchanged; the Diablo fight itself has not been played with it.
+
+## Button icons (Xbox, keyboard & mouse)
 
 The PS4 game ships Blizzard's Xbox One art unused in `CPKs/ClientCommon.cpk`: the button atlas
 `Textures\2DUIFontIcons_XB1.tex` (1024x256 BC3; the PS4 one is `2DUIFontIcons_PS4.tex`, 256x1024)
@@ -460,6 +534,12 @@ its data row by row: BC blocks for a block-compressed format (sizes multiples of
 
 The atlas was found with the frame capture: `SANCTUARY_CAPTURE_DISPLAY_PASSES=8` lists the UI passes,
 and `SANCTUARY_DIAG_IMAGES=1 SANCTUARY_CAPTURE_PS=<pixel shader hash>` dumps the textures a shader samples.
+
+**Keyboard & mouse keys** (`glyph_style = keyboard`, GitHub #114): `scripts/d3_keys.py` draws a keycap
+with the label of the key each PS4 button is on (the runtime's defaults in `src/runtime_pad.c` plus
+the launcher's changes, `SANCTUARY_KEY_MAP`), and a small mouse for mouse buttons, into the same cells
+of the PS4 atlas and over the in-world prompt, as `.spg` files keyed by the CRC32 of the two textures. Everything is drawn from scratch with the port's own 5x7 pixel font; a changed key shows
+from the next start.
 
 ## PKG installer
 
@@ -603,3 +683,36 @@ Between machines, each one's firewall must let in UDP 1200 (discovery) and 3074 
 The log stays short (`Net:`): the LAN address, refused addresses, the first contact with each
 destination, failed binds, and anything the game asks for that cannot be answered. To follow a
 join that fails, `SANCTUARY_NET_TRACE=1` also logs every socket call and the first 400 packets.
+
+## Online play on a private server (experimental, `SANCTUARY_ONLINE=1`)
+
+With `SANCTUARY_ONLINE_SERVER=<host>` and `SANCTUARY_ONLINE_NAME=<name>` the game signs in to a private
+PSN master and Demonware server ([SanctuaryServer](https://github.com/liamwilliams93/SanctuaryServer),
+by liamwilliams93; see also the bundled [Go servers](../online/README.md)) and runs its own matchmaking and co-op. In the launcher: Game > Players > Online play on
+a private server (experimental), with the server and the online name below it; the launcher sends
+the three variables, and the two fields only while the switch is on. `src/runtime_online.c` answers the 30 PSN,
+HTTP and resolver calls the game was traced making; sockets are `runtime_net.c`'s.
+
+- CUSA00242 and CUSA00243, 01.46 and 01.47; the code patched in memory is checked by hash (CUSA00243
+  01.47 has the same bytes as CUSA00242 01.47). Only 01.47 has been played. 1.00 is not supported: it
+  has no `X-Signature` title-auth check for the server's answer to replace.
+- Without a sign-in at start, the game stays offline.
+- Only player 1 signs in to the server. Local co-op players 2 to 4 are not signed in: they play in
+  player 1's game as local players, as in LAN play, and the game asks them to sign in to PSN for
+  account features such as the mailbox.
+- Signed in, no profile name is given to the game: player 1 is the online name, and players 2 to 4
+  are that name with their seat, `Name-2` to `Name-4` (shortened to 16 characters). The keyboard
+  dialog starts with the same name.
+- The server knows players by name alone: anyone may sign in with a name nobody is using at the
+  moment, and gets that name's account. Only for servers among people who trust each other.
+- Signed in, the LAN mode's address limit does not apply: the server and other players may be anywhere.
+  No host name is looked up except the server's, and UPnP stays refused.
+- Invitations: the pause menu's *Invite friends...* lists the friends connected to the server over
+  the game; the friend gets *Invitation from <name>* (Join their game / Decline), and joining hands
+  the game the same SESSION_INVITATION event a PS4 sends. The host must be unpaused for the friend
+  to enter. Other push events are not read: a friend's new game shows after the next start. No TLS.
+- To receive a notice and answer later with Insert or R3+L2, set `SANCTUARY_INVITE_NOTIFY_ONLY=1`.
+  By default a new invitation opens the Join/Decline prompt. A deferred invitation can be reopened with the same shortcut.
+- Two instances on one machine (testing): give each its own `SANCTUARY_LAN_IP` (127.0.0.2,
+  127.0.0.3), as for LAN play; with the same address both bind port 3074 and joining fails.
+- Server ports: TCP 31313, 31315, 31316 and 3074; UDP 31317 and 31318.

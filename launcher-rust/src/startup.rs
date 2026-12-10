@@ -75,8 +75,16 @@ pub fn option_value<S: AsRef<OsStr>>(args: &[S], flag: &str) -> Option<String> {
 /// `--game <folder>` (and `--update <folder>`) name the dump for this start only, so another
 /// launcher can pass the player's copy. Nothing is saved. Without `--game` the saved folders stay
 /// as they are. An update folder that is not there is left out: it is optional (the US release
-/// has none).
+/// has none). `--language N` picks the game's language (text and voices) for this start, one of
+/// the Game page's codes (#119); an unknown code is left out.
 pub fn apply_game_options<S: AsRef<OsStr>>(settings: &mut Settings, args: &[S]) {
+    if let Some(code) = option_value(args, "--language") {
+        if crate::core::options::LANGUAGES.iter().any(|choice| choice.value == code) {
+            settings.set("language", Value::String(code));
+        } else {
+            eprintln!("--language {code}: not a game language code, ignored");
+        }
+    }
     let Some(game) = option_value(args, "--game") else {
         return;
     };
@@ -343,11 +351,14 @@ Usage: SanctuaryPort [options]
   --play                 start the game with the saved settings, without the launcher window
   --game DIR             the game folder (with eboot.bin), for this start
   --update DIR           the update folder, for this start
+  --language N           the game's language (text and voices), for this start: 1 English,
+                         2 French, 3 Spanish (Spain), 4 German, 5 Italian, 8 Russian, 16 Polish,
+                         17 Portuguese (Brazil), 18 English (UK), 20 Spanish (Latin America)
   --data-dir DIR         keep settings, saves and generated files in DIR
   --fullscreen | --borderless | --windowed
                          the display mode (saved, as the Graphics page does)
   --set KEY=VALUE        any sanctuary.ini setting, e.g. --set frame_rate=120 (saved; repeatable);
-                         frame_rate takes any rate from 30 to 200 and render_resolution any
+                         frame_rate takes any rate from 30 to 240 and render_resolution any
                          WIDTHxHEIGHT (even numbers, 640x360 to 7680x4320), e.g. 1700x956
   --install-pkg PKG DIR  install a game, update or add-on PKG into the games folder DIR
   --version              print the version
@@ -396,6 +407,17 @@ pub fn apply_ini_edits(path: &Path, edits: &IndexMap<String, String>) -> std::io
     crate::core::ini::save_ini(path, edits, &ini.lines)
 }
 
+/// Portable mode (#121): a folder by this name beside the launcher holds the settings, saves, logs
+/// and generated files, as the Linux AppImage's `SanctuaryPort-data` beside it does.
+pub const PORTABLE_DATA_DIR: &str = "SanctuaryPort-data";
+
+/// The portable data folder beside the launcher in `exe_dir`, when the player created it.
+/// `--data-dir`, `SANCTUARY_DATA_DIR` and RecompLauncher's folder come first (`main`).
+pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let dir = exe_dir.join(PORTABLE_DATA_DIR);
+    dir.is_dir().then_some(dir)
+}
+
 /// `--data-dir DIR`, made absolute.
 pub fn cli_data_dir<S: AsRef<OsStr>>(args: &[S]) -> Option<PathBuf> {
     let dir = option_value(args, "--data-dir")?;
@@ -424,5 +446,33 @@ mod cli_tests {
         assert!(text.starts_with("# mine\nframe_rate=120\nfxaa=1\n"));
         assert!(text.contains("display_mode=fullscreen") && text.contains("vertical_sync=1"));
         assert_eq!(cli_data_dir(&["--data-dir", "/tmp/x"]), Some(PathBuf::from("/tmp/x")));
+    }
+
+    #[test]
+    fn a_data_folder_beside_the_launcher_makes_it_portable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(portable_data_dir(dir.path()), None);
+        // A file by that name is not the folder.
+        std::fs::write(dir.path().join(PORTABLE_DATA_DIR), "").unwrap();
+        assert_eq!(portable_data_dir(dir.path()), None);
+        std::fs::remove_file(dir.path().join(PORTABLE_DATA_DIR)).unwrap();
+        let portable = dir.path().join("SanctuaryPort-data");
+        std::fs::create_dir(&portable).unwrap();
+        assert_eq!(portable_data_dir(dir.path()), Some(portable.clone()));
+        // Its first use brings the settings and saves kept beside the launcher until then; the
+        // second finds them there and copies nothing.
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("sanctuary.ini"), "frame_rate=60\n").unwrap();
+        let slot = dir.path().join("user").join("savedata").join("1").join("slot");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("hero.dat"), "hero").unwrap();
+        assert!(adopt_old_data(dir.path(), &portable));
+        assert!(portable.join("settings.json").is_file());
+        assert!(portable.join("sanctuary.ini").is_file());
+        assert_eq!(
+            std::fs::read_to_string(portable.join("user/savedata/1/slot/hero.dat")).unwrap(),
+            "hero"
+        );
+        assert!(!adopt_old_data(dir.path(), &portable));
     }
 }

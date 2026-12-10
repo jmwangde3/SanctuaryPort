@@ -2,7 +2,9 @@
 #include "sanctuary_overlay.h"
 
 #include <algorithm>
+#include <utility>
 #include <atomic>
+#include <cctype>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -11,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -71,14 +74,6 @@ std::string notice_text;
 std::atomic<s64> notice_until{0}; // steady_clock milliseconds
 // Notices sent while one shows wait their turn (a trophy and the platinum it completes).
 std::deque<std::pair<std::string, int>> notice_queue;
-// A module's line over the game (the online module's invitations and notices), until cleared.
-std::mutex banner_mutex;
-std::string banner_text;
-std::atomic<bool> banner_active{false};
-std::atomic<bool> banner_captures_input{false};
-// Module event filters (the online module's invitation dialog and keyboard), window thread.
-EventFilter event_filters[4]{};
-unsigned event_filter_count = 0;
 // The on-screen keyboard of the text dialog and where its edits go (window thread; the present
 // thread reads the selection to draw it).
 std::mutex osk_mutex;
@@ -90,12 +85,19 @@ std::mutex text_edit_mutex;
 std::deque<std::pair<int, std::string>> text_edits;
 bool dirty = false; // settings changed while open: saved on close
 int requested_tab = -1; // switch on the next frame (L1/R1, Q/E, menu opened)
+// Game invitations waiting for an answer (online play). While any wait, the menu's shortcut
+// asks the runtime for its invitation list (a choice list, made for the controller) first; the
+// next press opens the menu, the one after the list again. A new invitation starts over.
+std::mutex invite_mutex;
+std::vector<std::string> invite_senders;
+bool invite_requested = false, invite_list_last = false;
 // The game's text dialog (SetTextEntry), guarded by imgui_mutex.
 std::atomic<bool> text_entry_active{false};
 std::string text_entry_prompt, text_entry_text;
 // The game's save list (sceSaveDataDialog): a choice made with the arrows/D-pad.
 std::atomic<bool> choice_active{false};
 std::string choice_title;
+std::chrono::steady_clock::time_point choice_opened;  // SANCTUARY_CHOICE_ANSWER
 std::vector<std::string> choice_items;
 int choice_index = 0;
 std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else the chosen index
@@ -279,6 +281,8 @@ const char* UpscalerLabel(int upscaler) {
     case SanctuarySettings::UpscalerFsr3: return "FSR 3.1";
     case SanctuarySettings::UpscalerFsr4: return "FSR 4";
     case SanctuarySettings::UpscalerFsr411: return "FSR 4.1.1";
+    case SanctuarySettings::UpscalerFsr412: return "FSR 4 (FidelityFX SDK)";
+    case SanctuarySettings::UpscalerFsr412Lite: return "FSR 4 Lite (FidelityFX SDK)";
     case SanctuarySettings::UpscalerTaa: return "TAA";
     case SanctuarySettings::UpscalerDlss: return "DLSS";
     default: return "";
@@ -356,19 +360,42 @@ void ImageTab() {
         ImGui::EndTable();
     }
     // The same sections as the launcher's Graphics page: Anti-aliasing, then Upscaling.
-    const bool fsr3 = s.upscaler == SanctuarySettings::UpscalerFsr3;
+    const bool temporal_on = s.upscaler != SanctuarySettings::UpscalerOff;
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
     ImGui::SeparatorText("Anti-aliasing");
     if (BeginRows("##temporal")) {
+        // FSR 4.1.2 needs AMD's FidelityFX loader, which AMD ships for Windows only.
+#ifdef _WIN32
+        static const char* const aa_labels[] = {"Off", "FSR 3 (experimental)",
+                                                "FSR 4 (AMD FidelityFX SDK)",
+                                                "FSR 4 Lite (AMD FidelityFX SDK)"};
+        static const int aa_values[] = {
+            SanctuarySettings::UpscalerOff, SanctuarySettings::UpscalerFsr3,
+            SanctuarySettings::UpscalerFsr412, SanctuarySettings::UpscalerFsr412Lite};
+        constexpr const char* aa_help =
+            "Smooths edges using the previous frames: the best quality. Below the window it "
+            "also enlarges the picture (HUD at full size). FSR 4 needs amd_fidelityfx_loader_vk.dll "
+            "and amd_fidelityfx_upscaler_vk.dll from AMD's FidelityFX SDK (GPUOpen) next to the "
+            "game, else FSR 3.1 is used. Lite is lighter for handhelds and integrated GPUs.";
+#else
         static const char* const aa_labels[] = {"Off", "FSR 3 (experimental)"};
         static const int aa_values[] = {SanctuarySettings::UpscalerOff, SanctuarySettings::UpscalerFsr3};
-        ChoiceRow("Temporal anti-aliasing (FSR 3)", s.upscaler, aa_labels, aa_values, 2,
-                  "Smooths edges using the previous frames: the best quality. Below the window it "
-                  "also enlarges the picture (HUD at full size). Tell us if something smears or flickers.");
-        ImGui::BeginDisabled(fsr3);
+        constexpr const char* aa_help =
+            "Smooths edges using the previous frames: the best quality. Below the window it "
+            "also enlarges the picture (HUD at full size). Tell us if something smears or flickers.";
+#endif
+        ChoiceRow("Temporal anti-aliasing", s.upscaler, aa_labels, aa_values,
+                  int(std::size(aa_values)), aa_help);
+        if (const char* problem = s.fsr4_problem.load()) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "%s", problem);
+        }
+        ImGui::BeginDisabled(temporal_on);
         CheckRow("FXAA", s.fxaa,
-                 fsr3 ? "Not used while FSR 3 is on."
-                      : "Cheap smoothing of the 3D picture (the HUD stays sharp), a little soft.");
+                 temporal_on ? "Not used while temporal AA / upscaling is on."
+                             : "Cheap smoothing of the 3D picture (the HUD stays sharp), a little soft.");
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
@@ -384,10 +411,10 @@ void ImageTab() {
     }
     ImGui::SeparatorText("Upscaling");
     if (BeginRows("##scaling")) {
-        ImGui::BeginDisabled(fsr3);
+        ImGui::BeginDisabled(temporal_on);
         CheckRow("Upscale with FSR 1", s.fsr1,
-                 fsr3 ? "FSR 3 (Anti-aliasing) already enlarges the picture."
-                      : "Used when the Render resolution is below the window: sharper than a plain stretch.");
+                 temporal_on ? "Temporal upscaling already enlarges the picture."
+                             : "Used when the Render resolution is below the window: sharper than a plain stretch.");
         ImGui::EndDisabled();
         CheckRow("Sharpening (RCAS)", s.rcas, "Adds back detail after smoothing or enlarging.");
         ImGui::BeginDisabled(!s.rcas);
@@ -550,6 +577,103 @@ void OverlayTab() {
 }
 
 // Startup options changed since this launch (applied by "Apply and restart").
+// GitHub #129: the menu's "Quit game" and "Close" in the launcher's language (SANCTUARY_UI_LANGUAGE,
+// the 15 of launcher-rust/assets/i18n.json). The overlay font (DejaVu Sans) has the Latin and
+// Cyrillic ones; Chinese, Japanese and Korean use a system font merged in (CjkFontFile), else
+// English, and so does Arabic, which Dear ImGui cannot join or set right to left.
+struct QuitLabels {
+    const char* lang;
+    const char* quit;
+    const char* close;
+};
+constexpr QuitLabels quit_labels[] = {
+    {"en", "Quit game", "Close"},
+    {"pt", "Sair do jogo", "Fechar"},
+    {"es", "Salir del juego", "Cerrar"},
+    {"fr", "Quitter le jeu", "Fermer"},
+    {"de", "Spiel beenden", "Schlie\u00dfen"},
+    {"it", "Esci dal gioco", "Chiudi"},
+    {"pl", "Wyjd\u017a z gry", "Zamknij"},
+    {"cs", "Ukon\u010dit hru", "Zav\u0159\u00edt"},
+    {"tr", "Oyundan \u00e7\u0131k", "Kapat"},
+    {"ru", "\u0412\u044b\u0439\u0442\u0438 \u0438\u0437 \u0438\u0433\u0440\u044b", "\u0417\u0430\u043a\u0440\u044b\u0442\u044c"},
+    {"id", "Keluar dari game", "Tutup"},
+    {"zh", "\u9000\u51fa\u6e38\u620f", "\u5173\u95ed"},
+    {"ja", "\u30b2\u30fc\u30e0\u3092\u7d42\u4e86", "\u9589\u3058\u308b"},
+    {"ko", "\uac8c\uc784 \uc885\ub8cc", "\ub2eb\uae30"},
+};
+
+/// The launcher's language: SANCTUARY_UI_LANGUAGE's first two letters ("pt", "zh"...), "en" without it.
+std::string UiLanguage() {
+    const char* env = std::getenv("SANCTUARY_UI_LANGUAGE");
+    std::string lang = env && env[0] ? std::string(env).substr(0, 2) : "en";
+    for (char& c : lang) {
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return lang;
+}
+
+bool IsCjk(const std::string& lang) {
+    return lang == "zh" || lang == "ja" || lang == "ko";
+}
+
+/// A system font with the Chinese, Japanese or Korean glyphs, or "" (then the labels stay English).
+std::string CjkFontFile(const std::string& lang) {
+    if (!IsCjk(lang)) {
+        return {};
+    }
+#ifdef _WIN32
+    const char* windir = std::getenv("WINDIR");
+    const std::string fonts = std::string(windir && windir[0] ? windir : "C:\\Windows") + "\\Fonts\\";
+    const char* const names[] = {lang == "ja" ? "YuGothM.ttc" : lang == "ko" ? "malgun.ttf" : "msyh.ttc",
+                                 "msyh.ttc", "YuGothM.ttc", "meiryo.ttc", "malgun.ttf", "simsun.ttc"};
+    for (const char* name : names) {
+        const std::string path = fonts + name;
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            std::fclose(f);
+            return path;
+        }
+    }
+#else
+    const char* const paths[] = {
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk-fonts/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/OTF/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    };
+    for (const char* path : paths) {
+        if (FILE* f = std::fopen(path, "rb")) {
+            std::fclose(f);
+            return path;
+        }
+    }
+#endif
+    return {};
+}
+
+bool cjk_font_merged = false;
+
+/// The labels for the launcher's language (English when the glyphs are missing).
+const QuitLabels& Labels() {
+    static const QuitLabels& labels = [] () -> const QuitLabels& {
+        const std::string lang = UiLanguage();
+        if (IsCjk(lang) && !cjk_font_merged) {
+            return quit_labels[0];
+        }
+        for (const QuitLabels& l : quit_labels) {
+            if (lang == l.lang) {
+                return l;
+            }
+        }
+        return quit_labels[0];
+    }();
+    return labels;
+}
+
 int RestartChanges() {
     const auto& s = SanctuarySettings::Get();
     return (s.render_resolution != s.startup_render_resolution) + (s.engine_fps != s.startup_engine_fps) +
@@ -639,20 +763,21 @@ void Menu() {
     } else {
         ImGui::NewLine();
     }
-    const float close_width = ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2;
+    const QuitLabels& labels = Labels();
+    const float close_width = ImGui::CalcTextSize(labels.close).x + ImGui::GetStyle().FramePadding.x * 2;
     // A "Quit game" button, the same as closing the window (no need to go back to the
-    // game's main menu first).
-    const float quit_width = ImGui::CalcTextSize("Quit game").x + ImGui::GetStyle().FramePadding.x * 2;
+    // game's main menu first). The window thread lets a save in progress finish first (#129).
+    const float quit_width = ImGui::CalcTextSize(labels.quit).x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width -
                          quit_width - ImGui::GetStyle().ItemSpacing.x);
-    if (ImGui::Button("Quit game")) {
+    if (ImGui::Button(labels.quit)) {
         SDL_Event quit{};
         quit.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&quit);
         keep_open = false;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Close")) {
+    if (ImGui::Button(labels.close)) {
         keep_open = false;
     }
     ImGui::End();
@@ -977,6 +1102,24 @@ bool HandleTextEntryEvent(const SDL_Event& event) {
 
 } // namespace
 
+void SetInvitations(const std::vector<std::string>& senders) {
+    std::scoped_lock lock{invite_mutex};
+    for (const auto& sender : senders) {
+        if (std::find(invite_senders.begin(), invite_senders.end(), sender) == invite_senders.end()) {
+            invite_list_last = false; // a new one: the next press shows the list
+        }
+    }
+    invite_senders = senders;
+    if (senders.empty()) {
+        invite_requested = false;
+    }
+}
+
+bool TakeInvitationRequest() {
+    std::scoped_lock lock{invite_mutex};
+    return std::exchange(invite_requested, false);
+}
+
 void ShowNotice(const std::string& text, int milliseconds) {
     std::scoped_lock lock{notice_mutex};
     if (notice_until.load(std::memory_order_relaxed) > NowMs()) {
@@ -987,33 +1130,6 @@ void ShowNotice(const std::string& text, int milliseconds) {
     }
     notice_text = text;
     notice_until.store(NowMs() + milliseconds, std::memory_order_relaxed);
-}
-
-void SetBanner(const char* text) {
-    {
-        std::scoped_lock lock{banner_mutex};
-        banner_text = text ? text : "";
-    }
-    banner_active = text != nullptr && text[0] != 0;
-}
-
-void ClearBanner() { SetBanner(nullptr); }
-
-void SetBannerCapture(bool capture) { banner_captures_input = capture; }
-
-void AddEventFilter(EventFilter filter) {
-    if (filter && event_filter_count < 4) {
-        event_filters[event_filter_count++] = filter;
-    }
-}
-
-bool RunEventFilters(const void* event, void* window) {
-    for (unsigned i = 0; i < event_filter_count; ++i) {
-        if (event_filters[i](event, window)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void ResetOsk() {
@@ -1057,6 +1173,14 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(sanctuary_font_ttf),
                                    int(sanctuary_font_ttf_end - sanctuary_font_ttf), 18.0f, &font_config);
+    // The menu's Quit game / Close in Chinese, Japanese or Korean: a system font's glyphs merged
+    // in (the atlas loads the ones drawn); without one the labels stay English (#129).
+    if (const std::string cjk = CjkFontFile(UiLanguage()); !cjk.empty()) {
+        ImFontConfig merge;
+        merge.MergeMode = true;
+        cjk_font_merged = io.Fonts->AddFontFromFileTTF(cjk.c_str(), 18.0f, &merge) != nullptr;
+        std::printf("Overlay: %s for the menu's labels: %s\n", cjk_font_merged ? "font" : "no font", cjk.c_str());
+    }
 
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
@@ -1183,6 +1307,20 @@ bool HandleChoiceEvent(const SDL_Event& event) {
     return true;
 }
 
+// Insert / R3+L2: the invitation list first while invitations wait (see invite_list_last).
+void MenuShortcut(bool is_open) {
+    if (!is_open) {
+        std::scoped_lock lock{invite_mutex};
+        if (!invite_senders.empty() && !invite_list_last && !choice_active) {
+            invite_requested = true;
+            invite_list_last = true;
+            return;
+        }
+        invite_list_last = false;
+    }
+    SetOpen(!is_open);
+}
+
 bool HandleEvent(const SDL_Event& event) {
     // The text dialog's on-screen keyboard runs before the ImGui lock: its handler updates the
     // window's text, which calls SetTextEntry (and takes the same lock).
@@ -1218,7 +1356,11 @@ bool HandleEvent(const SDL_Event& event) {
         }
         if (down && !event.key.repeat &&
             (event.key.key == SDLK_INSERT || (is_open && event.key.key == SDLK_ESCAPE))) {
-            SetOpen(event.key.key == SDLK_INSERT ? !is_open : false);
+            if (event.key.key == SDLK_INSERT) {
+                MenuShortcut(is_open);
+            } else {
+                SetOpen(false);
+            }
             return true;
         }
         if (!is_open) {
@@ -1240,7 +1382,7 @@ bool HandleEvent(const SDL_Event& event) {
         if (button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
             r3_down = down;
             if (down && l2_down) {
-                SetOpen(!is_open);
+                MenuShortcut(is_open);
                 return true;
             }
         }
@@ -1257,7 +1399,7 @@ bool HandleEvent(const SDL_Event& event) {
             const bool down = event.gaxis.value > 16000;
             if (down && !l2_down && r3_down) {
                 l2_down = true;
-                SetOpen(!is_open);
+                MenuShortcut(is_open);
                 return true;
             }
             l2_down = down;
@@ -1350,11 +1492,11 @@ bool Visible() {
     }
 
     return initialized && (loading || background_total || menu_open || text_entry_active || choice_active ||
-                           choice_retiring || banner_active || s.show_fps || NoticeActive());
+                           choice_retiring || s.show_fps || NoticeActive());
 }
 
 bool CapturesInput() {
-    return menu_open || text_entry_active || banner_captures_input ||
+    return menu_open || text_entry_active ||
            (choice_active && !choice_owner.load());
 }
 
@@ -1370,9 +1512,22 @@ void BeginChoice(const std::string& title, const std::vector<std::string>& items
     choice_result = -1;
     choice_owner = 0;
     choice_active = true;
+    choice_opened = std::chrono::steady_clock::now();
 }
 
 int PollChoice() {
+    // Development: SANCTUARY_CHOICE_ANSWER=<index> answers every list with that item (-2: cancel)
+    // 3 s after it opens (scripted runs, whose pad file reaches the game but not the lists).
+    static const char* answer = std::getenv("SANCTUARY_CHOICE_ANSWER");
+    if (answer && answer[0]) {
+        std::scoped_lock lock{imgui_mutex};
+        if (choice_active && std::chrono::steady_clock::now() - choice_opened >= std::chrono::seconds(3)) {
+            const int index = std::atoi(answer);
+            choice_result = index >= 0 && index < int(choice_items.size()) ? index : -2;
+            choice_active = false;
+            RetireChoiceTextures();
+        }
+    }
     return choice_result;
 }
 
@@ -1449,20 +1604,6 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     if (choice_active && !menu_open) {
         ChoiceBox();
-    }
-    if (banner_active) {
-        std::string text;
-        {
-            std::scoped_lock banner_lock{banner_mutex};
-            text = banner_text;
-        }
-        const ImVec2 size = ImGui::CalcTextSize(text.c_str());
-        auto* draw = ImGui::GetForegroundDrawList();
-        const ImVec2 at{(io.DisplaySize.x - size.x) * 0.5f, io.DisplaySize.y * 0.82f};
-        draw->AddRectFilled({at.x - 24.0f, at.y - 12.0f},
-                            {at.x + size.x + 24.0f, at.y + size.y + 12.0f},
-                            IM_COL32(0, 0, 0, 170), 6.0f);
-        draw->AddText(at, IM_COL32(230, 220, 200, 255), text.c_str());
     }
     ImGui::Render();
 

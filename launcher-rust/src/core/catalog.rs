@@ -160,6 +160,18 @@ pub static SETTINGS: &[Setting] = &[
         Text(""),
         env("SANCTUARY_PATCH_DIR", ""),
     ),
+    // GitHub #87: where PKGs install (games in `<TITLE_ID>`, add-ons in `addcont/`); empty: the
+    // home folder's `Games/PS4`, add-ons beside the game folder. run.py reads add-ons there too.
+    // Not written into a new settings.json (the file stays the Python launcher's).
+    Setting {
+        written: false,
+        ..app(
+            "pkg_dir",
+            Kind::Text,
+            Text(""),
+            env("SANCTUARY_PKG_DIR", ""),
+        )
+    },
     app("video_backend", Pick(VIDEO_BACKENDS), Text("auto"), None),
     app("gamemode", Flag, Bool(false), env("SANCTUARY_GAMEMODE", "")),
     app("mangohud", Flag, Bool(false), env("SANCTUARY_MANGOHUD", "")),
@@ -289,8 +301,9 @@ pub static SETTINGS: &[Setting] = &[
         env("SANCTUARY_VK_VALIDATION", ""),
     ),
     app("close_on_play", Flag, Bool(false), None),
-    // The runner reads SANCTUARY_DISCORD only to switch it off ("0"), so absent has no default.
-    app("discord_rpc", Flag, Bool(true), env("SANCTUARY_DISCORD", "")),
+    // Discord Rich Presence (PR #152): off unless the player turns it on. A new key, so the old
+    // `discord_rpc` (on by default while the port had no Discord application) is not inherited.
+    app("discord_presence", Flag, Bool(false), env("SANCTUARY_DISCORD", "")),
     app("check_updates", Flag, Bool(false), None),
     // SanctuaryPort: Advanced > Troubleshooting > Save a log of each start. Off by default: the
     // game's output stays in memory (Log page) and only a failed start writes last_crash.log.
@@ -301,24 +314,30 @@ pub static SETTINGS: &[Setting] = &[
     // SanctuaryPort: the name player 1 had before profiles (GitHub #23); it names profile 1 when
     // the profile list is first made (`core::profiles`).
     app("player_name", Kind::Text, Text(""), env("SANCTUARY_PLAYER_NAME", "")),
-    // SanctuaryPort: Multiplayer (the private PSN master and Demonware title server). The
-    // environment is derived in core::multiplayer (BB_ONLINE, BB_SHADNET_*, BB_D3_*).
-    app("online_enabled", Flag, Bool(false), None),
-    app("multiplayer_username", Kind::Text, Text(""), None),
-    app("master_server", Kind::Text, Text("127.0.0.1"), None),
-    app("demonware_server", Kind::Text, Text(""), None),
-    app("master_port", Kind::Int, Int(31313), None),
-    app("webapi_port", Kind::Int, Int(31315), None),
-    app("titleauth_port", Kind::Int, Int(31316), None),
-    app("signaling_port", Kind::Int, Int(31314), None),
-    app("relay_port", Kind::Int, Int(3478), None),
-    app("lobby_port", Kind::Int, Int(3074), None),
-    app("stun_port", Kind::Int, Int(31317), None),
-    app("p2p_port", Kind::Int, Int(3658), None),
-    app("master_tls", Flag, Bool(false), None),
     // SanctuaryPort: Game > Player > LAN play (experimental): the game's own LAN Play network mode (src/runtime_net.c).
     // Off is sent as "0", so an inherited SANCTUARY_LAN never turns it on.
     app("lan_play", Flag, Bool(false), env("SANCTUARY_LAN", "")),
+    // SanctuaryPort: Game > Players > Online play (experimental): sign in to a private server
+    // (src/runtime_online.c). Off is sent as "0", like LAN play; the server and the name are sent
+    // only while it is on (`env.rs`).
+    app(
+        "online_play",
+        Flag,
+        Bool(false),
+        env("SANCTUARY_ONLINE", ""),
+    ),
+    app(
+        "online_server",
+        Kind::Text,
+        Text(""),
+        env("SANCTUARY_ONLINE_SERVER", ""),
+    ),
+    app(
+        "online_name",
+        Kind::Text,
+        Text(""),
+        env("SANCTUARY_ONLINE_NAME", ""),
+    ),
     // SanctuaryPort: Game > Players (GitHub #93): the controllers the launcher has seen and the
     // profile each plays (`core::profiles`). Derived: `env.rs` builds SANCTUARY_PAD_PROFILES.
     app("pad_profiles", Json, Object, None),
@@ -439,6 +458,9 @@ pub static SETTINGS: &[Setting] = &[
     // second the wheel-turn keys turn the left stick while held (runtime_pad.c), also in the
     // in-game menu.
     ini("wheel_turn_speed", Kind::Int, Int(120), true, 62),
+    // SanctuaryPort: Graphics > Effects > Farther camera zoom (GitHub #43): the PC camera zoom pulled
+    // further back (Far Camera Zoom patch, run.py).
+    ini("far_camera_zoom", Flag, Bool(false), true, 63),
     ini("free_camera", Flag, Bool(false), true, 35),
     // The in-game menu's cheats and multipliers (#1135), read by the game from sanctuary.ini.
     ini("cheat_health", Flag, Bool(false), true, 36),
@@ -458,7 +480,7 @@ pub static SETTINGS: &[Setting] = &[
     ini("fsr1", Flag, Bool(false), true, 48),
     ini("rcas", Flag, Bool(true), true, 49),
     ini("rcas_strength", Kind::Int, Int(75), true, 50),
-    // SanctuaryPort: FSR 3 temporal anti-aliasing at the render size (experimental).
+    // SanctuaryPort: FSR 3 temporal anti-aliasing at the render size.
     ini("temporal_aa", Pick(TEMPORAL_AA), Text("off"), true, 51),
     ini("object_motion", Flag, Bool(true), false, 2),
     ini("output_res", Pick(OUTPUTS), Text("1920x1080"), false, 4),
@@ -602,15 +624,15 @@ mod tests {
                 "cheat_very_hard"
             ]
         );
-        assert_eq!(keys.last(), Some(&"wheel_turn_speed"));
+        assert_eq!(keys.last(), Some(&"far_camera_zoom"));
         let shown: Vec<_> = rows.iter().filter(|s| s.written).map(|s| s.key).collect();
         assert_eq!(shown, SHOWN_INI_KEYS.iter().copied().collect::<Vec<_>>());
     }
 
     #[test]
-    fn shown_ini_keys_are_the_59_controls_of_the_window() {
+    fn shown_ini_keys_are_the_60_controls_of_the_window() {
         // Includes GTAO, Game MSAA, the Effects switches and the wheel turn speed.
-        assert_eq!(SHOWN_INI_KEYS.len(), 59);
+        assert_eq!(SHOWN_INI_KEYS.len(), 60);
         for seeded in ["monitor", "hdr", "glyph_style"] {
             assert!(SHOWN_INI_KEYS.contains(&seeded), "{seeded}");
         }

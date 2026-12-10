@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <malloc.h>
 #include <unistd.h>
+#include <time.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <fcntl.h>
@@ -38,9 +39,6 @@ static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
 static uint64_t image_size;
-/* The online module checks this before touching network state while a restart tears the process
- * down (replaces itself with run.sh or the restart command). */
-volatile int runtime_restarting;
 unsigned char *runtime_image_base(void) { return image; }
 static size_t page_size;
 typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
@@ -75,7 +73,6 @@ static void *allocate(size_t size) {
     return p;
 }
 static void protect(void *p, size_t size, unsigned flags) {
-    const int host_prot = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
 #ifdef _WIN32
     DWORD old, mode = PAGE_NOACCESS;
     if (flags & 1) mode = (flags & 2) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
@@ -84,9 +81,9 @@ static void protect(void *p, size_t size, unsigned flags) {
     if (!VirtualProtect(p, size, mode, &old)) fail("VirtualProtect failed");
     FlushInstructionCache(GetCurrentProcess(), p, size);
 #else
-    if (mprotect(p, size, host_prot)) fail("mprotect failed");
+    int mode = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
+    if (mprotect(p, size, mode)) fail("mprotect failed");
 #endif
-    runtime_low_protect((uintptr_t)p,size,host_prot);
 }
 static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argument) {
     if (id >= import_count) fail("bad import trap index");
@@ -112,7 +109,152 @@ __asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
         " mov %rdi,%rax\n mov %rsi,%rdi\n mov %rdx,%rsi\n call *%rax\n"
         " mov %rbp,%rsp\n pop %rbp\n ret\n");
 #endif
-static ABI void guest_exit(void) { puts("Runtime: process finalizer callback reached"); }
+static void runtime_discord_clear(void) {
+    const char *user_dir = runtime_file_user_dir();
+    if (!user_dir || !user_dir[0]) return;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/discord_state.json", user_dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/discord_state.json.tmp", user_dir);
+    remove(path);
+}
+
+static ABI void guest_exit(void) {
+    runtime_discord_clear();
+    puts("Runtime: process finalizer callback reached");
+}
+
+/* Discord Rich Presence (PR #152): the hero's class, level, paragon, difficulty, Greater Rift tier
+ * and area, written to <user>/discord_state.json for scripts/discord_presence.py. Only with
+ * SANCTUARY_DISCORD=1. The game's functions and globals come from SANCTUARY_DISCORD_SITES
+ * ("name=offset,..."), which run.py finds by signature in this build's eboot (any build with the
+ * same code); without them nothing is read. Runs on the game's own thread that reads the pad. */
+enum { SITE_DIFFICULTY, SITE_TLS_KEY, SITE_TLS_GET, SITE_ACTOR_ID, SITE_AREA, SITE_GREATER_RIFT,
+       SITE_ATTRIBUTE, SITE_CLASS_INDEX, SITE_CLASS_GBID, SITE_GAME, SITE_COUNT };
+static const char *const discord_site_names[SITE_COUNT] = {
+    "difficulty", "tls_key", "tls_get", "actor_id", "area", "greater_rift",
+    "attribute", "class_index", "class_gbid", "game"};
+
+/* 1 when every site is known (and inside the image), else 0. */
+static int discord_sites(uint64_t *site) {
+    const char *list = getenv("SANCTUARY_DISCORD_SITES");
+    int found = 0;
+    for (int i = 0; i < SITE_COUNT; i++) site[i] = 0;
+    for (const char *at = list; at && *at;) {
+        const char *eq = strchr(at, '='), *end = strchr(at, ',');
+        if (!end) end = at + strlen(at);
+        if (eq && eq < end) {
+            for (int i = 0; i < SITE_COUNT; i++)
+                if ((size_t)(eq - at) == strlen(discord_site_names[i]) &&
+                    strncmp(at, discord_site_names[i], (size_t)(eq - at)) == 0) {
+                    uint64_t value = strtoull(eq + 1, NULL, 0);
+                    if (value && value < (uint64_t)image_size && !site[i]) { site[i] = value; found++; }
+                }
+        }
+        at = *end ? end + 1 : end;
+    }
+    return found == SITE_COUNT;
+}
+
+void runtime_discord_tick(void) {
+    static uint64_t last_ms = 0;
+    static int enabled = -1;
+    static uint64_t site[SITE_COUNT];
+    static char last_json[256] = "";
+    if (enabled < 0) {
+        const char *value = getenv("SANCTUARY_DISCORD");
+        enabled = value && strcmp(value, "1") == 0 && image && discord_sites(site);
+        if (value && strcmp(value, "1") == 0 && !enabled)
+            puts("Runtime: Discord presence without the hero (this build's code was not recognized)");
+    }
+    if (!enabled || !entered_game) return;
+    const char *user_dir = runtime_file_user_dir();
+    if (!user_dir || !user_dir[0]) return;
+
+#ifdef _WIN32
+    uint64_t now_ms = GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+    if (last_ms != 0 && now_ms - last_ms < 2000u) return;
+    last_ms = now_ms;
+
+    int in_game = 0;
+    int32_t difficulty = -1, area_sno = -1, gr_tier = 0, hero_level = 0, hero_paragon = 0;
+    uint32_t class_gbid = 0;
+
+    sigjmp_buf rec;
+    runtime_fault_recover = &rec;
+    if (sigsetjmp(rec, 0) == 0) {
+        uint8_t *g_game = *(uint8_t **)(image + site[SITE_GAME] + 0x10);
+        if (g_game && *(void **)(g_game + 0xb80)) {
+            difficulty = *(int32_t *)(g_game + 0x54);
+            typedef void *(ABI *TlsGetFn)(void *);
+            void *tls_key = *(void **)(image + site[SITE_TLS_KEY]);
+            void **tls_slot = (void **)((TlsGetFn)(image + site[SITE_TLS_GET]))(tls_key);
+            if (tls_slot && *tls_slot && *(void **)(*tls_slot)) {
+                uint8_t *tls_ctx = *(uint8_t **)(*tls_slot);
+                int32_t tls_diff = *(int32_t *)(tls_ctx + 4);
+                if (tls_diff >= 0 && tls_diff <= 19) difficulty = tls_diff;
+                typedef uint32_t (ABI *GetActorIdFn)(void);
+                uint32_t actor_id = ((GetActorIdFn)(image + site[SITE_ACTOR_ID]))();
+                uint8_t *acd_mgr = actor_id != 0xffffffffu ? *(uint8_t **)(tls_ctx + 0x198) : NULL;
+                uint8_t *acd_tbl = acd_mgr ? *(uint8_t **)acd_mgr : NULL;
+                uint16_t idx = (uint16_t)actor_id;
+                if (acd_tbl && idx < *(uint32_t *)(acd_tbl + 0x100)) {
+                    uint8_t shift = *(uint8_t *)(acd_tbl + 0x168);
+                    void **buckets = *(void ***)(acd_tbl + 0x120);
+                    uint8_t *bucket = buckets ? (uint8_t *)buckets[idx >> shift] : NULL;
+                    uint8_t *acd = bucket ? bucket + (size_t)(idx & ((1u << shift) + 0xffffu)) * 0x360 : NULL;
+                    if (acd && *(uint32_t *)acd == actor_id) {
+                        typedef int32_t (ABI *ActorFn)(void *);
+                        typedef int32_t (ABI *AttributeFn)(void *, uint32_t);
+                        typedef int32_t (ABI *ClassIndexFn)(uint32_t);
+                        typedef uint32_t (ABI *ClassGbidFn)(int32_t);
+                        area_sno = ((ActorFn)(image + site[SITE_AREA]))(acd);
+                        if (area_sno > 0) {
+                            int32_t raw_gr = ((ActorFn)(image + site[SITE_GREATER_RIFT]))(acd);
+                            if (raw_gr >= 0 && raw_gr < 150) gr_tier = raw_gr + 1;
+                            int32_t level = ((AttributeFn)(image + site[SITE_ATTRIBUTE]))(acd, 0xfffff039u);
+                            if (level >= 1 && level <= 70) hero_level = level;
+                            int32_t paragon = ((AttributeFn)(image + site[SITE_ATTRIBUTE]))(acd, 0xfffff03bu);
+                            if (paragon >= 0 && paragon <= 20000) hero_paragon = paragon;
+                            int32_t class_index = ((ClassIndexFn)(image + site[SITE_CLASS_INDEX]))(actor_id);
+                            if (class_index >= 0 && class_index < 0x7b)
+                                class_gbid = ((ClassGbidFn)(image + site[SITE_CLASS_GBID]))(class_index);
+                            in_game = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    runtime_fault_recover = NULL;
+    if (!in_game) { difficulty = -1; area_sno = -1; gr_tier = hero_level = hero_paragon = 0; class_gbid = 0; }
+
+    char buf[256];
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"in_game\":%s,\"class_gbid\":%u,\"level\":%d,\"paragon\":%d,\"difficulty\":%d,\"gr_tier\":%d,\"area_sno\":%d}\n",
+                     in_game ? "true" : "false", class_gbid, hero_level, hero_paragon, difficulty, gr_tier, area_sno);
+    if (n <= 0 || (size_t)n >= sizeof(buf) || strcmp(buf, last_json) == 0) return;
+
+    char tmp_path[1024], dst_path[1024];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/discord_state.json.tmp", user_dir);
+    snprintf(dst_path, sizeof(dst_path), "%s/discord_state.json", user_dir);
+    FILE *f = fopen(tmp_path, "wb");
+    if (!f) return;
+    size_t written = fwrite(buf, 1, (size_t)n, f);
+    fclose(f);
+    if (written != (size_t)n) return;
+#ifdef _WIN32
+    if (!MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING)) return;
+#else
+    if (rename(tmp_path, dst_path) != 0) return;
+#endif
+    memcpy(last_json, buf, (size_t)n + 1);
+}
 #ifdef _WIN32
 static void describe_address(char *out, size_t size, uintptr_t address) {
     HMODULE module=NULL;
@@ -192,19 +334,260 @@ static DWORD WINAPI start_watch_thread(LPVOID unused) {
  * ponytail: suspends all threads per sample (slows the game a little); fine for finding hot loops. */
 /* Guest instructions that hit GPU write tracking, counted while profiling (racy counts are fine). */
 static int profiling;
+static int trace_sleep;
 static struct { uintptr_t rip; uint32_t count; } fault_sites[256];
 static void profile_fault_site(uintptr_t rip) {
     for (size_t i=0;i<256;++i) {
         if (fault_sites[i].rip==rip || !fault_sites[i].rip) { fault_sites[i].rip=rip; ++fault_sites[i].count; return; }
     }
 }
+/* sanctuary: per-thread attribution. Idle worker threads park in ntdll and drown the hottest
+ * list (one wait address took 40% of every window), so each window also reports the busiest
+ * threads and where each of them was. */
+enum { PROF_MAXTHREADS=256, PROF_TRIPS=3 };
+static struct {
+    DWORD tid;
+    uint32_t samples;
+    struct { uintptr_t rip; uint32_t n; } rip[PROF_TRIPS];
+} prof_threads[PROF_MAXTHREADS];
+static void profiler_note_thread(DWORD tid, uintptr_t key) {
+    size_t t;
+    for (t=0;t<PROF_MAXTHREADS;++t) if (!prof_threads[t].tid || prof_threads[t].tid==tid) break;
+    if (t==PROF_MAXTHREADS) return;
+    if (!prof_threads[t].tid) prof_threads[t].tid=tid;
+    ++prof_threads[t].samples;
+    int free_slot=-1, lowest=0;
+    for (int k=0;k<PROF_TRIPS;++k) {
+        if (prof_threads[t].rip[k].rip==key) { ++prof_threads[t].rip[k].n; return; }
+        if (!prof_threads[t].rip[k].n) { free_slot=k; break; }
+        if (prof_threads[t].rip[k].n<prof_threads[t].rip[lowest].n) lowest=k;
+    }
+    if (free_slot>=0) { prof_threads[t].rip[free_slot].rip=key; prof_threads[t].rip[free_slot].n=1; }
+    else if (prof_threads[t].rip[lowest].n==1) prof_threads[t].rip[lowest].rip=key;
+}
+static void profiler_report_threads(uint32_t samples) {
+    /* Every thread gets the same share of samples (the loop walks them all), so rank by samples
+     * that are NOT parked in an OS wait: that is where the work is. */
+    static uint32_t busy[PROF_MAXTHREADS];
+    for (size_t i=0;i<PROF_MAXTHREADS;++i) {
+        busy[i]=0;
+        if (!prof_threads[i].samples) continue;
+        for (int k=0;k<PROF_TRIPS;++k) {
+            uintptr_t rip=prof_threads[i].rip[k].rip;
+            if (!rip || !prof_threads[i].rip[k].n) continue;
+            char where[MAX_PATH+96];
+            describe_address(where,sizeof(where),rip);
+            if (strstr(where,"ntdll.dll") || strstr(where,"win32u.dll") || strstr(where,"KERNELBASE") ||
+                strstr(where,"kernelbase"))
+                continue;
+            busy[i]+=prof_threads[i].rip[k].n;
+        }
+    }
+    for (int n=0;n<4;++n) {
+        size_t best=PROF_MAXTHREADS;
+        for (size_t i=0;i<PROF_MAXTHREADS;++i)
+            if (busy[i] && (best==PROF_MAXTHREADS || busy[i]>busy[best])) best=i;
+        if (best==PROF_MAXTHREADS) break;
+        char where[MAX_PATH+96]="?";
+        uint32_t top_n=0; uintptr_t top_rip=0;
+        for (int k=0;k<PROF_TRIPS;++k) {
+            uintptr_t rip=prof_threads[best].rip[k].rip;
+            if (!rip || !prof_threads[best].rip[k].n) continue;
+            char tmp[MAX_PATH+96];
+            describe_address(tmp,sizeof(tmp),rip);
+            if (strstr(tmp,"ntdll.dll") || strstr(tmp,"win32u.dll") || strstr(tmp,"KERNELBASE") ||
+                strstr(tmp,"kernelbase"))
+                continue;
+            if (prof_threads[best].rip[k].n>top_n) { top_n=prof_threads[best].rip[k].n; top_rip=rip; }
+        }
+        if (top_rip) describe_address(where,sizeof(where),top_rip);
+        fprintf(stderr,"  busy thread %5lu: %3u/%3u samples working (%.0f%% of window), top %5.1f%% %s\n",
+                (unsigned long)prof_threads[best].tid, busy[best], prof_threads[best].samples,
+                100.0*busy[best]/(samples ? samples : 1),
+                100.0*top_n/(busy[best] ? busy[best] : 1), where);
+        busy[best]=0;
+    }
+}
+/* sanctuary: flight recorder for long frames. The 5 s window report is too coarse for a 200 ms
+ * hitch, so every sample also lands in a ring; the GPU library's stall diagnostic calls
+ * SanctuaryProfileDump() to print the last 1.2 s of samples by thread. */
+enum { PROF_RING_BITS=18, PROF_RING_SIZE=1<<PROF_RING_BITS, PROF_RING_MASK=PROF_RING_SIZE-1 };
+typedef struct { ULONGLONG ms; DWORD tid; uintptr_t rip, caller, house; } ProfSample;
+static ProfSample prof_ring[PROF_RING_SIZE];
+static LONG prof_ring_head;
+static volatile LONG prof_focus_tid;
+/* sanctuary: the thread that submits frames (the guest thread) is the one whose wait matters. */
+void SanctuaryProfileFocus(unsigned long tid) {
+    prof_focus_tid=(LONG)tid;
+    if (trace_sleep) compat_sleep_trace_focus(tid);
+}
+/* sanctuary: the exe's own address range, for picking our frames out of a stopped thread's
+ * stack without calling the symbol resolver per word. */
+static uintptr_t host_lo, host_hi;
+static void host_range_init(void) {
+    HMODULE self=GetModuleHandleA(NULL);
+    if (!self) return;
+    const unsigned char *b=(const unsigned char *)self;
+    uint32_t lfanew=*(const uint32_t *)(b+0x3c);
+    uint32_t size=*(const uint32_t *)(b+lfanew+0x50); /* OptionalHeader.SizeOfImage */
+    host_lo=(uintptr_t)b;
+    host_hi=host_lo+(size ? size : 0x4000000u);
+}
+static uintptr_t stack_host_frame(const uintptr_t *words, size_t n) {
+    if (!host_lo) return 0;
+    for (size_t i=1;i<n;++i)
+        if (words[i]>=host_lo && words[i]<host_hi) return words[i];
+    return 0;
+}
+static void profiler_record(DWORD tid, uintptr_t rip, uintptr_t caller, uintptr_t house) {
+    LONG n=InterlockedIncrement(&prof_ring_head)-1;
+    prof_ring[n & PROF_RING_MASK].ms=GetTickCount64();
+    prof_ring[n & PROF_RING_MASK].tid=tid;
+    prof_ring[n & PROF_RING_MASK].rip=rip;
+    prof_ring[n & PROF_RING_MASK].caller=caller;
+    prof_ring[n & PROF_RING_MASK].house=house;
+}
+void SanctuaryProfileDump(double frame_ms) {
+    if (!profiling) return;
+    enum { PD_MAXT=256, PD_TRIPS=3 };
+    static struct { DWORD tid; uint32_t n, waits; struct { uintptr_t rip; uint32_t n; } rip[PD_TRIPS]; } dump[PD_MAXT];
+    memset(dump,0,sizeof(dump));
+    const ULONGLONG now=GetTickCount64(), from=now>=1200 ? now-1200 : 0;
+    LONG head=prof_ring_head, start=head-PROF_RING_SIZE;
+    if (start<0) start=0;
+    uint32_t total=0;
+    for (LONG i=start;i<head;++i) {
+        const ProfSample *e=&prof_ring[i & PROF_RING_MASK];
+        if (e->ms<from) continue;
+        ++total;
+        size_t t;
+        for (t=0;t<PD_MAXT;++t) if (!dump[t].tid || dump[t].tid==e->tid) break;
+        if (t==PD_MAXT) continue;
+        if (!dump[t].tid) dump[t].tid=e->tid;
+        ++dump[t].n;
+        /* Count OS waits per sample, so threads can be ranked by real work below. */
+        {
+            char w[MAX_PATH+96];
+            describe_address(w,sizeof(w),e->rip);
+            if (strstr(w,"ntdll.dll") || strstr(w,"win32u.dll") || strstr(w,"KERNELBASE") || strstr(w,"kernelbase"))
+                ++dump[t].waits;
+        }
+        int free_slot=-1, lowest=0;
+        for (int k=0;k<PD_TRIPS;++k) {
+            if (dump[t].rip[k].rip==e->rip) { ++dump[t].rip[k].n; free_slot=-2; break; }
+            if (!dump[t].rip[k].n) { free_slot=k; break; }
+            if (dump[t].rip[k].n<dump[t].rip[lowest].n) lowest=k;
+        }
+        if (free_slot>=0) { dump[t].rip[free_slot].rip=e->rip; dump[t].rip[free_slot].n=1; }
+        else if (free_slot==-1 && dump[t].rip[lowest].n==1) dump[t].rip[lowest].rip=e->rip;
+    }
+    fprintf(stderr,"PROFILE DUMP for a %.1f ms frame (last 1.2 s): %u samples\n",frame_ms,total);
+    for (int n=0;n<4;++n) {
+        size_t best=PD_MAXT;
+        for (size_t i=0;i<PD_MAXT;++i) {
+            if (!dump[i].n) continue;
+            if (best==PD_MAXT) { best=i; continue; }
+            if (dump[i].n - dump[i].waits > dump[best].n - dump[best].waits) best=i;
+        }
+        if (best==PD_MAXT) break;
+        char where[MAX_PATH+96]="?", tmp[MAX_PATH+96];
+        uint32_t top_n=0; uintptr_t top_rip=0;
+        for (int k=0;k<PD_TRIPS;++k) {
+            if (!dump[best].rip[k].n) continue;
+            describe_address(tmp,sizeof(tmp),dump[best].rip[k].rip);
+            if (strstr(tmp,"ntdll.dll") || strstr(tmp,"win32u.dll") || strstr(tmp,"KERNELBASE") || strstr(tmp,"kernelbase"))
+                continue;
+            if (dump[best].rip[k].n>top_n) { top_n=dump[best].rip[k].n; top_rip=dump[best].rip[k].rip; }
+        }
+        if (top_rip) describe_address(where,sizeof(where),top_rip);
+        fprintf(stderr,"  tid %5lu: %4u samples (%u in OS waits), top %5.1f%% %s\n",
+                (unsigned long)dump[best].tid, dump[best].n, dump[best].waits,
+                100.0*top_n/(dump[best].n ? dump[best].n : 1), where);
+        dump[best].n=0;
+    }
+    /* What the frame-submitting thread itself was doing in those 1.2 s. */
+    const DWORD focus=(DWORD)prof_focus_tid;
+    if (focus) {
+        static struct { uintptr_t rip; uint32_t n; } fr[8];
+        static struct { uintptr_t rip; uint32_t n; } fc[4];
+        static struct { uintptr_t rip; uint32_t n; } fh[4];
+        memset(fr,0,sizeof(fr));
+        memset(fc,0,sizeof(fc));
+        memset(fh,0,sizeof(fh));
+        uint32_t fn=0;
+        for (LONG i=start;i<head;++i) {
+            const ProfSample *e=&prof_ring[i & PROF_RING_MASK];
+            if (e->ms<from || e->tid!=focus) continue;
+            ++fn;
+            int slot=-1, lowest=0;
+            for (int k=0;k<8;++k) {
+                if (fr[k].rip==e->rip) { ++fr[k].n; slot=-2; break; }
+                if (!fr[k].n) { slot=k; break; }
+                if (fr[k].n<fr[lowest].n) lowest=k;
+            }
+            if (slot>=0) { fr[slot].rip=e->rip; fr[slot].n=1; }
+            else if (slot==-1 && fr[lowest].n==1) fr[lowest].rip=e->rip;
+            if (!e->caller) continue;
+            int cs=-1, cl=0;
+            for (int k=0;k<4;++k) {
+                if (fc[k].rip==e->caller) { ++fc[k].n; cs=-2; break; }
+                if (!fc[k].n) { cs=k; break; }
+                if (fc[k].n<fc[cl].n) cl=k;
+            }
+            if (cs>=0) { fc[cs].rip=e->caller; fc[cs].n=1; }
+            else if (cs==-1 && fc[cl].n==1) fc[cl].rip=e->caller;
+            if (!e->house) continue;
+            int hs=-1, hl=0;
+            for (int k=0;k<4;++k) {
+                if (fh[k].rip==e->house) { ++fh[k].n; hs=-2; break; }
+                if (!fh[k].n) { hs=k; break; }
+                if (fh[k].n<fh[hl].n) hl=k;
+            }
+            if (hs>=0) { fh[hs].rip=e->house; fh[hs].n=1; }
+            else if (hs==-1 && fh[hl].n==1) fh[hl].rip=e->house;
+        }
+        fprintf(stderr,"  focus thread %lu: %u samples in last 1.2 s\n",(unsigned long)focus,fn);
+        for (int n=0;n<4;++n) {
+            int best=-1;
+            for (int k=0;k<8;++k) if (fr[k].n && (best<0 || fr[k].n>fr[best].n)) best=k;
+            if (best<0) break;
+            char where[MAX_PATH+96];
+            describe_address(where,sizeof(where),fr[best].rip);
+            fprintf(stderr,"    %5.1f%% %s\n",100.0*fr[best].n/(fn ? fn : 1),where);
+            fr[best].n=0;
+        }
+        /* sanctuary: for each place it stopped, who called into it (the return address on top
+         * of the stack). Tells a log write apart from a driver call or a guest page copy. */
+        for (int n=0;n<2;++n) {
+            int best=-1;
+            for (int k=0;k<4;++k) if (fc[k].n && (best<0 || fc[k].n>fc[best].n)) best=k;
+            if (best<0) break;
+            char where[MAX_PATH+96];
+            describe_address(where,sizeof(where),fc[best].rip);
+            fprintf(stderr,"      caller %5.1f%% %s\n",100.0*fc[best].n/(fn ? fn : 1),where);
+            fc[best].n=0;
+        }
+        for (int n=0;n<2;++n) {
+            int best=-1;
+            for (int k=0;k<4;++k) if (fh[k].n && (best<0 || fh[k].n>fh[best].n)) best=k;
+            if (best<0) break;
+            char where[MAX_PATH+96];
+            describe_address(where,sizeof(where),fh[best].rip);
+            fprintf(stderr,"      our frame %4.1f%% %s\n",100.0*fh[best].n/(fn ? fn : 1),where);
+            fh[best].n=0;
+        }
+    }
+    fflush(stderr);
+}
 static DWORD WINAPI profiler_thread(LPVOID unused) {
+    host_range_init();
     (void)unused;
     enum { SLOTS=8192, TOP=15 };
     static struct { uintptr_t key; uint32_t count; } table[SLOTS];
     const DWORD pid=GetCurrentProcessId(), self=GetCurrentThreadId();
     for (unsigned window=1;;++window) {
         memset(table,0,sizeof(table));
+        memset(prof_threads,0,sizeof(prof_threads));
         uint32_t samples=0;
         for (ULONGLONG end=GetTickCount64()+5000; GetTickCount64()<end; Sleep(5)) {
             HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);
@@ -220,6 +603,19 @@ static DWORD WINAPI profiler_thread(LPVOID unused) {
                         size_t h=(key>>4)%SLOTS;
                         while (table[h].count && table[h].key!=key) h=(h+1)%SLOTS;
                         table[h].key=key; ++table[h].count; ++samples;
+                        profiler_note_thread(entry.th32ThreadID,key);
+                        /* sanctuary: the top of a stopped thread's stack is the return address of
+                         * the frame it sits in, i.e. who called the ntdll stub it is waiting in. */
+                        uintptr_t caller=0, house=0;
+                        {
+                            uintptr_t stack[256]; SIZE_T rgot=0;
+                            if (ReadProcessMemory(GetCurrentProcess(),(void *)(uintptr_t)c.Rsp,
+                                                  stack,sizeof(stack),&rgot) && rgot>=sizeof(uintptr_t)) {
+                                caller=stack[0];
+                                house=stack_host_frame(stack,rgot/sizeof(uintptr_t));
+                            }
+                        }
+                        profiler_record(entry.th32ThreadID,key,caller,house);
                     }
                     ResumeThread(thread);
                 }
@@ -237,6 +633,7 @@ static DWORD WINAPI profiler_thread(LPVOID unused) {
             fprintf(stderr,"  %5.1f%%  %s\n",100.0*table[best].count/(samples ? samples : 1),where);
             table[best].count=0;
         }
+        profiler_report_threads(samples);
         for (size_t i=0;i<256 && fault_sites[i].rip;++i) {
             if (!fault_sites[i].count) continue;
             char where[MAX_PATH+96];
@@ -694,7 +1091,6 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * applied at start). Descriptors are closed first so the old GPU device and its memory are
  * released before the new process opens its own. */
 void runtime_restart(void) {
-    runtime_restarting=1;
     fflush(NULL);
 #ifdef _WIN32
     /* run.py sets SANCTUARY_RESTART_COMMAND: the launch command line, started again (new patches). */
@@ -758,6 +1154,12 @@ int main(int argc, char **argv) {
        non-PIE brk heap, i.e. below 1 TiB: the guest packs pointers into 40 bits. */
     mallopt(M_ARENA_MAX,1);
     mallopt(M_MMAP_THRESHOLD,32*1024*1024);
+#endif
+#ifdef _WIN32
+    if (argc == 2 && !strcmp(argv[1], "--check-frame-trace")) {
+        extern int SanctuaryFrameTraceCheck(void);
+        return SanctuaryFrameTraceCheck();
+    }
 #endif
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();
     char missing[128];
@@ -845,14 +1247,12 @@ int main(int argc, char **argv) {
             if (runtime_file_mount(guest, eq + 1)) { fprintf(stderr, "Cannot mount %s: too many mounts or host path longer than 511 characters\n", mounts[i]); return 1; }
             printf("Runtime: mount %s -> %s\n", guest, eq + 1);
         }
-        char sfo[4096], id[16]="", serial[16]="", title[128]="", version[16]="";
+        char sfo[4096], id[16]="", serial[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
             runtime_savedata_configure(id);
         sfo_value(sfo,"TITLE_ID",serial,sizeof(serial),NULL);
-        sfo_value(sfo,"TITLE",title,sizeof(title),NULL);
-        sfo_value(sfo,"APP_VER",version,sizeof(version),NULL);
-        runtime_online_configure(app0,serial,title,version);
+        runtime_online_configure(serial,user_dir ? user_dir : "user");
         /* AppContent service slots: the game's own title, then linked SFO services. */
         if (sfo_value(sfo,"TITLE_ID",serial,sizeof(serial),NULL) && serial[0])
             runtime_content_set_service(0,serial);
@@ -1057,7 +1457,6 @@ int main(int argc, char **argv) {
         }
         memcpy(image + relocs[i].target, &value, 8);
     }
-    runtime_online_image_mapped(image,size);
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
          * library: without --cpu-only its symbols are registered above). */
@@ -1096,7 +1495,7 @@ int main(int argc, char **argv) {
         runtime_set_report_hook(isa_report_hook);
         protect(stubs, stub_area, 5);
     }
-    runtime_online_image_patched(image,size);
+    runtime_online_patch(image,size);
     protect(traps, round_page((import_count + 1) * 32), 5);
     protect(image, round_page(size), 0);
     int executable_entry = 0;
@@ -1107,7 +1506,6 @@ int main(int argc, char **argv) {
     }
     if (!executable_entry) fail("entry is not executable");
     image_size = size;
-    runtime_online_image_ready((uintptr_t)image,size);
     printf("Mapped %" PRIu64 " bytes, %" PRIu64 " segments; applied %" PRIu64 " relocations\n", size, ns, nr);
     if (native_libc) {
         for (uint64_t m=0;m<module_count;++m) {
@@ -1135,11 +1533,13 @@ int main(int argc, char **argv) {
     point_install();
 #endif
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
+    atexit(runtime_discord_clear);
 #ifdef _WIN32
     atexit(report_exit_caller); /* registered last, so it runs first */
+    trace_sleep = getenv("SANCTUARY_SLEEP_TRACE") != NULL;
     if ((profiling=getenv("SANCTUARY_PROFILE")!=NULL)) CloseHandle(CreateThread(NULL,0,profiler_thread,NULL,0,NULL));
 #endif
-    runtime_online_start();
+    runtime_discord_clear();
     entered_game=1;
     struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};
 #ifdef _WIN32

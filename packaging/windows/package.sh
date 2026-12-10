@@ -71,7 +71,8 @@ cp launcher/sanctuaryport.png launcher/sanctuary.png launcher/sanctuary.ico laun
 cp launcher-rust/assets/OFL-AlegreyaSC.txt launcher-rust/assets/OFL-AlegreyaSans.txt "$dest/launcher/"
 cp -r assets/glyphs assets/trophies assets/cosmetics "$dest/assets/"
 cp -r scripts patches "$dest/"
-cp run.py LICENSE README.md COMO_JOGAR.md packaging/windows/README-Windows.txt "$dest/"
+cp packaging/windows/online-lean/*.cmd packaging/windows/online-lean/*.ps1 "$dest/"
+cp run.py LICENSE README.md packaging/windows/README-Windows.txt "$dest/"
 # RecompLauncher reads this next to the executable.
 cp recomplauncher.json "$dest/"
 find "$dest" -name __pycache__ -prune -exec rm -r {} +
@@ -101,6 +102,7 @@ EOF
 play=dist/$name
 mkdir -p "$play"
 find "$play" -mindepth 1 -maxdepth 1 ! -name user ! -name mods ! -name sanctuary.ini \
-    ! -name settings.json ! -name mods.json ! -name patches.json -exec rm -rf {} +
+    ! -name PlayerData ! -name PlayerTwoData ! -name HitchCaptures ! -name Online-Launcher.settings.json \
+    ! -name SanctuaryPort-data ! -name 'CUSA*' ! -name settings.json ! -name mods.json ! -name patches.json -exec rm -rf {} +
 cp -r "$dest/." "$play/"
 du -sh "$dest" "dist/$name.zip"

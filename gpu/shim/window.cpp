@@ -218,9 +218,6 @@ bool WindowSDL::PollEvents() {
     }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-        if (SanctuaryOverlay::RunEventFilters(&event, window)) {
-            continue;
-        }
         if (SanctuaryOverlay::HandleEvent(event)) {
             continue;
         }

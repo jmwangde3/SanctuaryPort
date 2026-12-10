@@ -102,8 +102,30 @@ class Framing(unittest.TestCase):
 
 
 class Activity(unittest.TestCase):
-    def test_only_the_start_time_is_shown(self):
-        self.assertEqual(dp.activity(100.9), {'timestamps': {'start': 100}})
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.user = Path(folder.name)
+        self.enterContext(mock.patch.dict(os.environ, {
+            'SANCTUARY_USER_DIR': str(self.user), 'SANCTUARY_SETTINGS': str(self.user / 'settings.json'),
+            'SANCTUARY_GAME_DIR': str(self.user / 'no-game'), 'SANCTUARY_LANGUAGE': 'en'}))
+        self.enterContext(mock.patch.dict(dp._CPK_CACHE, clear=True))
+
+    def test_without_game_state_shows_the_game_and_the_start_time(self):
+        value = dp.activity(100.9)
+        self.assertEqual(value['timestamps'], {'start': 100})
+        self.assertEqual(value['details'], 'Diablo III: Reaper of Souls')
+        self.assertEqual(value['assets']['large_image'], 'sanctuaryport')
+
+    def test_live_state_names_class_level_and_greater_rift(self):
+        (self.user / 'discord_state.json').write_text(json.dumps({
+            'in_game': True, 'class_gbid': 0x1D4681B1, 'level': 70, 'paragon': 812, 'difficulty': 4,
+            'gr_tier': 95, 'area_sno': 1}))
+        value = dp.activity(5)
+        self.assertIn('Wizard', value['details'])
+        self.assertIn('70', value['details'])
+        self.assertIn('812', value['details'])
+        self.assertIn('Greater Rift 95', value['details'])
 
     def test_clearing_omits_the_activity(self):
         _, body = decode(dp.set_activity(7))
@@ -111,11 +133,38 @@ class Activity(unittest.TestCase):
         self.assertEqual(body['cmd'], 'SET_ACTIVITY')
 
 
+class GameSites(unittest.TestCase):
+    @staticmethod
+    def image(skip=None):
+        # Each signature with its wildcards zeroed, apart in a blank image; a rip-relative operand
+        # of 0x100 points 0x100 past the end of its instruction.
+        image = bytearray(0x10000)
+        at = 0x100
+        for name, pattern, _, ref in dp.SITES:
+            if name in (skip, 'tls_key', 'tls_get'):
+                continue
+            code = bytes(0 if b == '??' else int(b, 16) for b in pattern.split())
+            image[at:at + len(code)] = code
+            at += len(code) + 0x40
+        image[0x107:0x10b] = (0x100).to_bytes(4, "little")  # the lea of tls_key
+        return bytes(image)
+
+    def test_every_site_found(self):
+        sites = dict(item.split('=') for item in dp.game_sites(self.image()).split(','))
+        self.assertEqual(list(sites), [name for name, *_ in dp.SITES])
+        self.assertEqual(sites['difficulty'], '0x100')
+        self.assertEqual(sites['tls_key'], hex(0x10b + 0x100))
+        self.assertEqual(sites['tls_get'], hex(0x113))  # rel32 0: the next instruction
+
+    def test_a_missing_site_gives_nothing(self):
+        self.assertEqual(dp.game_sites(self.image(skip='class_gbid')), '')
+
+
 class PresenceLifecycle(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {}, clear=False)
         self.env.start()
-        os.environ.pop('SANCTUARY_DISCORD', None)
+        os.environ['SANCTUARY_DISCORD'] = '1'
         os.environ.pop('SANCTUARY_DISCORD_ID', None)
 
     def tearDown(self):
@@ -123,6 +172,14 @@ class PresenceLifecycle(unittest.TestCase):
 
     def test_disabled_without_client_id(self):
         with mock.patch.object(dp, 'CLIENT_ID', ''), mock.patch.object(dp, 'open_transport') as opened:
+            presence = dp.Presence()
+            presence.close()
+        opened.assert_not_called()
+        self.assertIsNone(presence.thread)
+
+    def test_off_unless_turned_on(self):
+        os.environ.pop('SANCTUARY_DISCORD')
+        with mock.patch.object(dp, 'open_transport') as opened:
             presence = dp.Presence()
             presence.close()
         opened.assert_not_called()
@@ -147,7 +204,7 @@ class PresenceLifecycle(unittest.TestCase):
         opcode, body = frames[1]
         self.assertEqual(opcode, dp.FRAME)
         self.assertEqual(body['args']['pid'], os.getpid())
-        self.assertEqual(body['args']['activity'], {'timestamps': {'start': int(presence.started)}})
+        self.assertEqual(body['args']['activity']['timestamps'], {'start': int(presence.started)})
         self.assertNotIn('activity', frames[2][1]['args'])
         self.assertEqual(frames[3][0], dp.CLOSE)
         self.assertTrue(transport.closed)

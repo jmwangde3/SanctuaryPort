@@ -207,7 +207,7 @@ target_compile_definitions(sanctuarygpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     SANCTUARY_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 set_source_files_properties(shim/sanctuary_overlay.cpp PROPERTIES
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf)
-target_include_directories(sanctuarygpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
+target_include_directories(sanctuarygpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include third_party/ffx_api)
 target_compile_definitions(sanctuarygpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(sanctuarygpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against sanctuary-probe.
@@ -252,12 +252,6 @@ if (WIN32)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(sanctuary-probe PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
-    # The online module (gpu/online) is a DLL on Windows: it reaches the runtime's memory,
-    # service and GPU entry points through the executable's export table. Exporting every symbol
-    # keeps that list maintenance-free; the import library written beside the binary is what
-    # tools/build_online_win.sh links against.
-    target_link_options(sanctuary-probe PRIVATE
-        -Wl,--export-all-symbols "-Wl,--out-implib=${CMAKE_CURRENT_BINARY_DIR}/sanctuary-probe.dll.a")
     # sanctuary: runtime unit tests (ninja -C out/gpu mp3-test videodec-test services-test).
     add_executable(mp3-test EXCLUDE_FROM_ALL ../tests/test_mp3.c ../src/runtime_mp3.c ../src/compat_win.c)
     add_executable(videodec-test EXCLUDE_FROM_ALL ../tests/test_videodec.c ../src/compat_win.c)

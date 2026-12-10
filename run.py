@@ -202,6 +202,8 @@ def d3_glyph_atlas(env, probe, game, out):
     xbox); only xbox is drawn so far (auto picks it for an Xbox-style gamepad). Returns the style."""
     # The launcher keeps its choice in sanctuary.ini (glyph_style); a style set by the caller wins.
     choice = env.get('SANCTUARY_GLYPH_STYLE') or graphics_ini(env).get('glyph_style') or 'off'
+    if choice == 'keyboard':
+        return d3_key_glyphs(env, game, out)
     if choice not in ('auto', 'xbox'):
         return None
     atlas = PORT / 'assets' / 'glyphs' / 'd3_xbox.spg'
@@ -240,6 +242,24 @@ def d3_glyph_atlas(env, probe, game, out):
     env['SANCTUARY_GLYPH_ATLAS'] = ';'.join(str(p) for p in files)
     print(f'Glyphs: xbox{f" ({name})" if name else ""}, {source} over the game\'s PlayStation ones', flush=True)
     return 'xbox'
+
+
+def d3_key_glyphs(env, game, out):
+    """glyph_style = keyboard (#114): the game's button icons show the keys and mouse buttons of the
+    keyboard map (SANCTUARY_KEY_MAP over the runtime's defaults), drawn by scripts/d3_keys.py into
+    glyph files over its PlayStation textures, cached in out/glyphs. Returns 'keyboard' or None."""
+    try:
+        import d3_keys
+        files = d3_keys.build(game, Path(out) / 'glyphs', env.get('SANCTUARY_KEY_MAP', ''))
+    except Exception as error:  # noqa: BLE001  (icons only)
+        print(f'Glyphs: the keyboard icons could not be drawn ({error}); the game keeps its own', flush=True)
+        return None
+    if not files:
+        print('Glyphs: the game keeps its own (PlayStation) button icons', flush=True)
+        return None
+    env['SANCTUARY_GLYPH_ATLAS'] = ';'.join(str(p) for p in files)
+    print('Glyphs: keyboard, your keys over the game\'s PlayStation buttons', flush=True)
+    return 'keyboard'
 
 
 def main():
@@ -384,11 +404,14 @@ def main():
         # Also where the launcher installs add-on PKGs (Games/PS4/addcont in the home folder; on
         # Windows older launchers resolved it against their own folder, GitHub #13): add-ons
         # installed there were checked in the launcher but never reached the game.
+        # GitHub #87: the launcher's PKG install folder (SANCTUARY_PKG_DIR) holds addcont/ too.
         addcont_roots = []
-        for root in (Path(base_game).resolve().parent / 'addcont',
+        pkg_dir = env.get('SANCTUARY_PKG_DIR', '').strip()
+        for root in ([Path(pkg_dir) / 'addcont'] if pkg_dir else []) + [
+                     Path(base_game).resolve().parent / 'addcont',
                      Path.home() / 'Games' / 'PS4' / 'addcont',
                      PORT / 'Games' / 'PS4' / 'addcont',
-                     Path.cwd() / 'Games' / 'PS4' / 'addcont'):
+                     Path.cwd() / 'Games' / 'PS4' / 'addcont']:
             if root.is_dir() and root.resolve() not in [r.resolve() for r in addcont_roots]:
                 addcont_roots.append(root)
         titles = [title] if title else []
@@ -478,8 +501,8 @@ def main():
             names = graphics_options.render_target_names(
                 names, ini, graphics['render_resolution'], env.get('SANCTUARY_NEO') == '1')
             names = graphics_options.coop_effects_names(names, ini)
-            names = graphics_options.pc_camera_zoom_names(names, ini)
             available = patches.available_patches(patch_xml, profile[2])
+            names = graphics_options.pc_camera_zoom_names(names, ini, available)
             frame_rates = any(n.startswith(graphics_options.FPS_PREFIX) for n in available)
             # Diablo III's 200 FPS: the game's second limiter, which follows the limiter chosen above.
             names = graphics_options.foreground_cap_names(names)
@@ -568,7 +591,7 @@ def main():
               + ('' if engine_fps > 60 or graphics['engine_fps'] == '60' or not frame_rates else
                  ' (the frame rate patch was not found in this eboot.bin)'), flush=True)
         glyph_style = d3_glyph_atlas(env, probe, layers if mod_view is None else [game], out)
-        if glyph_style:  # the in-game menu names the buttons the same way
+        if glyph_style in ('xbox', 'nintendo'):  # the in-game menu names the buttons the same way
             env['SANCTUARY_GLYPHS'] = glyph_style
             derived.append('SANCTUARY_GLYPHS')
         env['SANCTUARY_DERIVED'] = ','.join(derived)
@@ -608,6 +631,13 @@ def main():
         after = ['--after', str(os.getpid())] if WINDOWS else []
         restart = [sys.executable, *this, *after, *args]
         env['SANCTUARY_RESTART_COMMAND'] = subprocess.list2cmdline(restart) if WINDOWS else shlex.join(restart)
+        if env.get('SANCTUARY_DISCORD') == '1' and discord_presence:
+            # Discord Rich Presence: where this build keeps the hero (discord_presence.SITES).
+            try:
+                sites = discord_presence.game_sites(patches.eboot_image((out / 'eboot.elf').read_bytes()))
+            except (OSError, ValueError):
+                sites = ''
+            env['SANCTUARY_DISCORD_SITES'] = sites
         command = [*launch_prefix(env), str(probe), str(out / 'boot-linked.bin'), '--content-profile', str(out / 'content.bin'),
                    '--patches', str(out / 'patches.bin'), '--app0', str(game),
                    '--user', str(user_dir),
@@ -616,6 +646,9 @@ def main():
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=own_program_env(env),
                                    creationflags=no_console())
         presence = None
+        # Discord Rich Presence reads the game's state file, the saves and the settings from here.
+        env['SANCTUARY_USER_DIR'] = str(user_dir)
+        env.setdefault('SANCTUARY_SETTINGS', str(data / 'settings.json'))
         try:
             try:
                 presence = discord_presence.Presence(pid=process.pid) if discord_presence else None

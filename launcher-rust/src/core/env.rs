@@ -80,6 +80,17 @@ fn put_if_on(env: &mut IndexMap<String, String>, settings: &Settings, key: &str)
     }
 }
 
+/// Whether the runtime accepts `name` as the online name (`runtime_online_configure`): 3 to 16
+/// ASCII letters, digits, `_` or `-`, a letter first. Any other name keeps the game offline.
+pub fn online_name_ok(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (3..=16).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
 /// `base` (the launcher's own environment) plus everything the game reads from it, and the trophy
 /// texts file the game reads with it.
 pub fn game_environment(
@@ -125,6 +136,12 @@ pub fn environment(
         let names: Vec<&str> = chosen.iter().filter_map(Value::as_str).collect();
         env.insert("SANCTUARY_PATCHES".into(), names.join(";"));
         env.insert("SANCTUARY_PATCHES_ONLY".into(), "1".into());
+    }
+    // GitHub #87: run.py also looks for add-ons in `<pkg_dir>/addcont`.
+    env.shift_remove(var("pkg_dir"));
+    let pkg_dir = settings.get_str("pkg_dir");
+    if !pkg_dir.is_empty() {
+        env.insert(var("pkg_dir").into(), pkg_dir);
     }
     let user_dir = settings.get_str("user_dir");
     if !user_dir.is_empty() {
@@ -178,9 +195,18 @@ pub fn environment(
         "SANCTUARY_PAD_PROFILES".into(),
         crate::core::profiles::pads_env(&pads),
     );
-    // On by default (R91), also in a file without the key.
-    put_switch(&mut env, settings, "discord_rpc");
+    // Off by default, also in a file without the key (or with the old `discord_rpc`).
+    put_switch(&mut env, settings, "discord_presence");
     put_switch(&mut env, settings, "lan_play");
+    // Online play: the launcher's fields win over inherited values, and are sent only while it is on.
+    put_switch(&mut env, settings, "online_play");
+    for key in ["online_server", "online_name"] {
+        env.shift_remove(var(key));
+        let value = settings.text(key).trim().to_string();
+        if settings.flag("online_play") && !value.is_empty() {
+            env.insert(var(key).into(), value);
+        }
+    }
     // Always written (#980): the runner copies it into the ini once, as `0` too.
     put_switch(&mut env, settings, "hdr");
     for key in ["draw_pipe", "readbacks", "no_msaa"] {
@@ -292,9 +318,6 @@ pub fn environment(
     }
     env.insert("PYTHONUNBUFFERED".into(), "1".into());
     env.insert("PYTHONIOENCODING".into(), "utf-8".into());
-    if let Err(error) = crate::core::multiplayer::apply(settings, &mut env) {
-        eprintln!("Multiplayer: {error}");
-    }
     env
 }
 
@@ -410,18 +433,21 @@ mod tests {
     }
 
     #[test]
-    fn discord_rich_presence_is_on_by_default() {
-        // R91: the default turns it on, and a file without the key (an older launcher's) too.
+    fn discord_rich_presence_is_off_by_default() {
+        // Off by default, in a file without the key, and with the old key on (it is not inherited).
         let (settings, paths, _dir) = setup(json!({}));
         let env = game_environment(&settings, &paths, "en", &IndexMap::new(), true);
-        assert_eq!(env["SANCTUARY_DISCORD"], "1");
-        let mut without = settings.clone();
-        without.0.shift_remove("discord_rpc");
-        let env = game_environment(&without, &paths, "en", &IndexMap::new(), true);
-        assert_eq!(env["SANCTUARY_DISCORD"], "1");
-        let (off, paths, _dir) = setup(json!({"discord_rpc": false}));
-        let env = game_environment(&off, &paths, "en", &IndexMap::new(), true);
         assert_eq!(env["SANCTUARY_DISCORD"], "0");
+        let mut without = settings.clone();
+        without.0.shift_remove("discord_presence");
+        let env = game_environment(&without, &paths, "en", &IndexMap::new(), true);
+        assert_eq!(env["SANCTUARY_DISCORD"], "0");
+        let (old, paths, _dir) = setup(json!({"discord_rpc": true}));
+        let env = game_environment(&old, &paths, "en", &IndexMap::new(), true);
+        assert_eq!(env["SANCTUARY_DISCORD"], "0");
+        let (on, paths, _dir) = setup(json!({"discord_presence": true}));
+        let env = game_environment(&on, &paths, "en", &IndexMap::new(), true);
+        assert_eq!(env["SANCTUARY_DISCORD"], "1");
     }
 
     #[test]
@@ -460,6 +486,56 @@ mod tests {
         let (on, paths, _dir) = setup(json!({"lan_play": true}));
         let env = game_environment(&on, &paths, "en", &IndexMap::new(), true);
         assert_eq!(env["SANCTUARY_LAN"], "1");
+    }
+
+    #[test]
+    fn online_play_sends_its_server_and_name_only_while_on() {
+        // Off by default and off wins over inherited values, which are dropped too.
+        let mut inherited = IndexMap::new();
+        for (name, value) in [
+            ("SANCTUARY_ONLINE", "1"),
+            ("SANCTUARY_ONLINE_SERVER", "old.example"),
+            ("SANCTUARY_ONLINE_NAME", "Old"),
+        ] {
+            inherited.insert(name.to_string(), value.to_string());
+        }
+        let fields = json!({"online_server": " d3.example.net ", "online_name": "Nephalem_1"});
+        let (off, paths, _dir) = setup(fields.clone());
+        let env = game_environment(&off, &paths, "en", &inherited, true);
+        assert_eq!(env["SANCTUARY_ONLINE"], "0");
+        assert!(!env.contains_key("SANCTUARY_ONLINE_SERVER"));
+        assert!(!env.contains_key("SANCTUARY_ONLINE_NAME"));
+        let mut on = fields;
+        on["online_play"] = json!(true);
+        let (on, paths, _dir) = setup(on);
+        let env = game_environment(&on, &paths, "en", &inherited, true);
+        assert_eq!(env["SANCTUARY_ONLINE"], "1");
+        assert_eq!(env["SANCTUARY_ONLINE_SERVER"], "d3.example.net");
+        assert_eq!(env["SANCTUARY_ONLINE_NAME"], "Nephalem_1");
+        // On with empty fields: nothing inherited slips through.
+        let (empty, paths, _dir) = setup(json!({"online_play": true}));
+        let env = game_environment(&empty, &paths, "en", &inherited, true);
+        assert!(!env.contains_key("SANCTUARY_ONLINE_SERVER"));
+        assert!(!env.contains_key("SANCTUARY_ONLINE_NAME"));
+    }
+
+    #[test]
+    fn online_names_follow_the_runtime_rule() {
+        for name in ["abc", "Nephalem_1", "a-b", "Abcdefghijklmnop"] {
+            assert!(online_name_ok(name), "{name}");
+        }
+        for name in [
+            "",
+            "ab",
+            "1abc",
+            "_abc",
+            "has space",
+            "Abcdefghijklmnopq",
+            "Ñandú",
+            "a.b",
+        ] {
+            assert!(!online_name_ok(name), "{name}");
+        }
     }
 
     #[test]

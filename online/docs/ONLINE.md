@@ -4,6 +4,8 @@
 
 # Experimental online play through the PSN and Demonware runtime
 
+The client commands below describe the original d3pc integration. For the SanctuaryPort client, use the [current launcher and runtime instructions](../README.md#launcher).
+
 The launcher's Multiplayer page enables the runtime's private PSN identity,
 Toolkit WebAPI and Demonware authentication/lobby/bootstrap services. Local analysis established
 that Diablo III uses Demonware service 21 for its actual matchmaking; PSN Toolkit
