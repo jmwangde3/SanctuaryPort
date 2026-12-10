@@ -230,14 +230,7 @@ try {
     catch [Threading.AbandonedMutexException] { $ownsGuard = $true }
     if (-not $ownsGuard) { throw 'A hitch retest is already running.' }
     $root = $PSScriptRoot
-    $settings = Get-Content -LiteralPath (Join-Path $root 'Online-Launcher.settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $server = $settings.Server
-    $player = $settings.Player
-    $game = $settings.Game
     $probe = Join-Path $root 'bin\sanctuary-probe.exe'
-    if ($server -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$') { throw 'Check the server in the online launcher settings.' }
-    if ($player -notin @('PlayerOne','PlayerTwo')) { throw 'Select PlayerOne or PlayerTwo in the online launcher settings.' }
-    if (-not $game -or -not (Test-Path -LiteralPath (Join-Path $game 'eboot.bin') -PathType Leaf)) { throw 'Check the saved game folder.' }
     if (-not (Test-Path -LiteralPath $probe -PathType Leaf)) { throw 'The diagnostic game executable is missing.' }
     if (-not $Check -and -not $AttachId -and (Get-Process -Name 'sanctuary-probe' -ErrorAction SilentlyContinue)) { throw 'Close the running game before starting the hitch retest.' }
     Initialize-ThreadSampler
@@ -246,6 +239,16 @@ try {
     if ($Check) { $stamp = "check-$stamp" }
     $relative = "HitchCaptures\$stamp-$PID"
     $captureDirectory = Join-Path $root $relative
+    if (-not $Check -and -not $AttachId) {
+        $launchInfo = & (Join-Path $root 'Online-Launcher.ps1') -MainLaunchInfo
+        $launchInfo.EnvironmentVariables['SANCTUARY_HITCH_LAUNCHER'] = $launchInfo.FileName
+        $launchInfo.EnvironmentVariables['SANCTUARY_HITCH_LOG'] = Join-Path $captureDirectory 'game.log'
+        $launchInfo.EnvironmentVariables['SANCTUARY_SLEEP_TRACE'] = '1'
+        $launchInfo.EnvironmentVariables['SANCTUARY_FRAME_TRACE'] = '1'
+        $launchInfo.FileName = $env:ComSpec
+        $launchInfo.CreateNoWindow = $true
+        $launchInfo.Arguments = '/d /s /c ""%SANCTUARY_HITCH_LAUNCHER%" --play > "%SANCTUARY_HITCH_LOG%" 2>&1 < NUL"'
+    }
     [void][IO.Directory]::CreateDirectory($captureDirectory)
     $threadsPath = Join-Path $captureDirectory 'threads.csv'
     $statusPath = Join-Path $captureDirectory 'status.txt'
@@ -303,20 +306,7 @@ try {
         if ($AttachId) {
             $launcher = Get-Process -Id $AttachId
         } else {
-            $info = [Diagnostics.ProcessStartInfo]::new()
-            $info.FileName = $env:ComSpec
-            $info.WorkingDirectory = $root
-            $info.UseShellExecute = $false
-            $info.CreateNoWindow = $true
-            $info.Arguments = "/d /c Start-Online.cmd $server $player > $relative\game.log 2>&1 < NUL"
-            $variables = @{
-                SANCTUARY_GAME_DIR=$game; SANCTUARY_SLEEP_TRACE='1'; SANCTUARY_FRAME_TRACE='1'; SANCTUARY_BACKGROUND_WINDOW='0'
-            }
-            foreach ($key in $variables.Keys) { $info.EnvironmentVariables[$key] = $variables[$key] }
-            foreach ($key in @('SANCTUARY_TOGGLE_FILE','SANCTUARY_LOG_MAPS','SANCTUARY_PROFILE','SANCTUARY_FRAME_STATS')) {
-                $info.EnvironmentVariables.Remove($key)
-            }
-            $launcher = [Diagnostics.Process]::Start($info)
+            $launcher = [Diagnostics.Process]::Start($launchInfo)
         }
         $sampler = [HitchThreadSampler]::Start($launcher,$probe,$threadsPath)
         $rotation = [Diagnostics.Stopwatch]::StartNew()

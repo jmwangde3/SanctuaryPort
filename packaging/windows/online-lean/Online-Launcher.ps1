@@ -1,6 +1,6 @@
 ﻿# Install these client scripts beside the online-lean runner and runtime.
 # Use the original CaduGimenes launcher in the same folder or set SANCTUARY_MAIN_LAUNCHER.
-param([switch]$Check, [switch]$Main)
+param([switch]$Check, [switch]$Main, [switch]$MainLaunchInfo)
 
 $ErrorActionPreference = 'Stop'
 $Utf8NoBom = [Text.UTF8Encoding]::new($false)
@@ -87,7 +87,7 @@ function New-MainLaunchInfo([string]$Server, [string]$Player, [string]$Game) {
     return $info
 }
 
-function Open-MainLauncher([string]$Server, [string]$Player, [string]$Game) {
+function Get-PreparedMainLaunchInfo([string]$Server, [string]$Player, [string]$Game) {
     $info = New-MainLaunchInfo $Server $Player $Game
     $data = $info.EnvironmentVariables['SANCTUARY_DATA_DIR']
     $null = [IO.Directory]::CreateDirectory($data)
@@ -126,8 +126,16 @@ function Open-MainLauncher([string]$Server, [string]$Player, [string]$Game) {
             if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
         }
     }
-    $process = [Diagnostics.Process]::Start($info)
+    return $info
+}
+
+function Open-MainLauncher([string]$Server, [string]$Player, [string]$Game) {
+    $process = [Diagnostics.Process]::Start((Get-PreparedMainLaunchInfo $Server $Player $Game))
     $process.Dispose()
+}
+
+if ($MainLaunchInfo) {
+    return (Get-PreparedMainLaunchInfo $settings.Server $settings.Player $settings.Game)
 }
 
 if ($Main) {
