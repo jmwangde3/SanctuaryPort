@@ -91,7 +91,13 @@ impl Store {
         // SanctuaryPort: the development switches are no longer shown; one left on would keep
         // slowing the game with no way to turn it off here.
         let mut diagnostics_off = false;
-        for key in ["frame_stats", "gpu_profile", "perf_diag", "frame_capture_key", "vk_validation"] {
+        for key in [
+            "frame_stats",
+            "gpu_profile",
+            "perf_diag",
+            "frame_capture_key",
+            "vk_validation",
+        ] {
             if app.0.get(key) == Some(&Value::Bool(true)) {
                 app.0.insert(key.to_string(), Value::Bool(false));
                 diagnostics_off = true;
@@ -343,8 +349,9 @@ mod tests {
         // A parked key is not written; the upscaler and its preset are shown, so they are.
         assert!(!out.contains_key("object_motion"));
         assert!(out.contains_key("upscaler") && out.contains_key("preset"));
-        // Includes GTAO, MSAA samples, the Effects switches and the wheel turn speed.
-        assert_eq!(out.len(), 61);
+        // Includes GTAO, MSAA samples, the Effects switches, the wheel turn speed and the gamepad
+        // in the background.
+        assert_eq!(out.len(), 62);
         assert_eq!(out.keys().next().unwrap(), "display_mode");
     }
 
