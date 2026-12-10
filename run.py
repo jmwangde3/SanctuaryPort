@@ -104,10 +104,10 @@ def own_program_env(env):
     """The environment of the port's own programs (sanctuary-probe). The Linux AppImage and tarball
     name their bundled libraries in SANCTUARY_BUNDLE_LIBS and keep them out of LD_LIBRARY_PATH for
     host programs (Python, zenity, xdg-open break on them on newer distros, #148): only the probe
-    gets them, first. None (inherit the environment) everywhere else."""
+    gets them first. Keep the supplied environment, including per-process overrides."""
     bundle = env.get('SANCTUARY_BUNDLE_LIBS')
     if WINDOWS or not bundle:
-        return None
+        return env
     host = without_bundle_libs(env.get('LD_LIBRARY_PATH'), bundle)
     return {**env, 'LD_LIBRARY_PATH': f'{bundle}:{host}' if host else bundle}
 
@@ -534,6 +534,17 @@ def main():
                    '--patches-dir', env.get('SANCTUARY_PATCHES_DIR', data / 'patches'),
                    '--patches-config', env.get('SANCTUARY_PATCHES_CONFIG', data / 'patches.json'),
                    *[arg for f in mod_patch_files for arg in ('--mod-patches', f)])
+        identity_overrides = {}
+        if diablo3:
+            from unranked import online_identity_overrides
+            try:
+                identity_overrides = online_identity_overrides(
+                    env, run_names.split(';') + (patch_status(out) or {}).get('applied', [])
+                )
+            except ValueError as error:
+                fail(str(error))
+            if identity_overrides:
+                print('Online: unranked cheat session (leaderboard writes are disabled).', flush=True)
         if profile:
             # Only the patches found in this eboot.bin count: a frame rate patch that was skipped
             # leaves the engine at 60 FPS, and the notes' memory and VBlank needs follow the same list.
@@ -643,7 +654,7 @@ def main():
                    '--user', str(user_dir),
                    '--timeout', env.get('SANCTUARY_TIMEOUT', '0'), *isa_args, *args]
         # No stdin: an inherited pipe (shells such as Git Bash) cost the game its console output.
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=own_program_env(env),
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=own_program_env({**env, **identity_overrides}),
                                    creationflags=no_console())
         presence = None
         # Discord Rich Presence reads the game's state file, the saves and the settings from here.

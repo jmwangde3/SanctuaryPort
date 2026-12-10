@@ -99,6 +99,41 @@ func TestLeaderboardNativeWriteReadAndPersistence(t *testing.T) {
 	}
 }
 
+func TestLeaderboardUnrankedSubmissionsAreNotPersisted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leaderboards.json")
+	store, err := NewLeaderboardStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := matchIdentity(42, 1)
+	clean.Identity.Name = "PlayerOne"
+	practice := matchIdentity(43, 1)
+	practice.Identity.Name = "Unranked-a123456"
+	if got := store.HandleTask(clean, 1, leaderboardWriteFields(LeaderboardEntry{
+		BoardID: 100001, EntityID: 42, Score: 100,
+	})); got.ErrorCode != 0 {
+		t.Fatal(got.Reason)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.HandleTask(practice, 1, leaderboardWriteFields(
+		LeaderboardEntry{BoardID: 100001, EntityID: 43, Score: 999, WriteType: 1},
+		LeaderboardEntry{BoardID: 25, EntityID: 43, Score: 999, WriteType: 4},
+	)); got.ErrorCode != 0 {
+		t.Fatal(got.Reason)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("unranked submission changed the ranking file: %v", err)
+	}
+	result := store.HandleTask(practice, 13, leaderboardReadFields(13, []uint64{42}, []uint32{100001}))
+	if result.ErrorCode != 0 || result.Total != 1 {
+		t.Fatalf("unranked player could not read the clean score: %+v", result)
+	}
+}
+
 func TestLeaderboardMatrixMissingAndRanks(t *testing.T) {
 	s, err := NewLeaderboardStore("")
 	if err != nil {
