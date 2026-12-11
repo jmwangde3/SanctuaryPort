@@ -90,16 +90,20 @@ offset/activation logic and schedule format.
 A live 0.7.9 login capture on 2026-12-11 14:21:13 records one 9-byte request:
 `0a 5d de cb ba 97 af b2 5d`. The leading `0x0a` is the typed uint64 tag and
 the remaining eight little-endian bytes are `6751651857590640221`, the account
-ID of the other online player in that session. The request is sent after login,
-is not retried after the refusal, and produced no visible failure in the
-validated rejoin and leaderboard runs. The capture is the
+ID of the other online player in that session. A three-player loopback session
+on the same day sent 18 bytes for the same task, consistent with two typed
+uint64 account IDs (one per peer); that capture recorded only the length. The
+request is sent after login, is not retried after the refusal, and produced no
+visible failure in the validated rejoin, leaderboard and three-client runs. The
+capture is the
 `request_hex` field added temporarily to
 `temp-tests/rejoin-lb-liam-fork-20261204-172252-383/ab/demonware-loop.log`
 (relative to the main project directory).
 
-The request shape is therefore established, but the task's name, purpose and
-result layout are not. The private master validates exactly one uint64 field and
-keeps returning error 3 rather than inventing a success record; the server log
+The request shape is therefore established as a non-empty sequence of typed
+uint64 account IDs, but the task's name, purpose and result layout are not. The
+private master validates that sequence and keeps returning error 3 rather than
+inventing a success record; the server log
 classifies this known optional task at info level so it no longer appears as a
 warning. Implementing a reply requires recovering the native result decoder
 first.

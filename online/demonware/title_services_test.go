@@ -70,21 +70,25 @@ func TestTitlePublisherAndClockNativeRequests(t *testing.T) {
 	}
 }
 
-func TestAccountTaskRequestIsValidatedAndRefused(t *testing.T) {
+func TestAccountTaskRequestsAreValidatedAndRefused(t *testing.T) {
 	s := titleFixture(t)
 	session := matchIdentity(1, 1)
-	// Live login capture: tag 0x0a followed by one uint64 account ID.
-	request, _ := hex.DecodeString("0a5ddecbba97afb25d")
-	result := s.HandleTask(session, 12, 9, request)
-	if result.ErrorCode != 3 || !errors.Is(result.Reason, ErrAccountTaskUnsupported) {
-		t.Fatalf("account task result: %+v", result)
+	// Live captures: one typed uint64 per peer, 9 bytes with two players and
+	// 18 bytes with three.
+	one, _ := hex.DecodeString("0a5ddecbba97afb25d")
+	two, _ := hex.DecodeString("0a5ddecbba97afb25d0a0102030405060708")
+	for _, request := range [][]byte{one, two} {
+		result := s.HandleTask(session, 12, 9, request)
+		if result.ErrorCode != 3 || !errors.Is(result.Reason, ErrAccountTaskUnsupported) {
+			t.Fatalf("account task result for %d bytes: %+v", len(request), result)
+		}
 	}
-	for _, data := range [][]byte{nil, {10}, request[:len(request)-1], append(append([]byte{}, request...), 0)} {
+	for _, data := range [][]byte{nil, {10}, one[:len(one)-1], append(append([]byte{}, one...), 0), append(append([]byte{}, one...), 0x0b)} {
 		if got := s.HandleTask(session, 12, 9, data); got.ErrorCode == 0 || errors.Is(got.Reason, ErrAccountTaskUnsupported) {
 			t.Fatalf("malformed account task accepted: %+v", got)
 		}
 	}
-	if got := s.HandleTask(Session{}, 12, 9, request); got.ErrorCode == 0 {
+	if got := s.HandleTask(Session{}, 12, 9, one); got.ErrorCode == 0 {
 		t.Fatal("account task accepted without identity")
 	}
 }

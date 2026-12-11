@@ -22,10 +22,10 @@ var defaultPublisher embed.FS
 var publisherNames = []string{"Config.txt", "Seasons.txt", "Blacklist.txt", "ChallengeRifts.txt"}
 
 // ErrAccountTaskUnsupported marks the native service 12/task 9 request. The
-// client sends one typed uint64 account ID after login and ignores this
-// refusal without retrying. No reply contract has been recovered, so the
-// master validates the request and keeps refusing instead of inventing a
-// result. main.go logs this known optional task at info level.
+// client sends one typed uint64 account ID per other player after login and
+// ignores this refusal without retrying. No reply contract has been recovered,
+// so the master validates the request and keeps refusing instead of inventing
+// a result. main.go logs this known optional task at info level.
 var ErrAccountTaskUnsupported = errors.New("service 12 task 9 account task has no recovered reply contract")
 
 type TitleConfig struct {
@@ -132,10 +132,16 @@ func (s *TitleServices) HandleTask(session Session, service, task uint8, data []
 		}
 		return TaskResult{Records: [][]byte{b}, Total: 1}
 	case service == 12 && task == 9:
-		// Captured native login request: typed uint64 (tag 0x0a) carrying an
-		// account ID. Semantic name and result layout are not recovered.
+		// Captured native login requests: one typed uint64 (tag 0x0a) per peer,
+		// 9 bytes with two players and 18 bytes with three. Semantic name and
+		// result layout are not recovered.
+		if len(data) == 0 {
+			return titleFailure(fmt.Errorf("account task request: %w", ErrValue))
+		}
 		r := NewTaggedReader(data)
-		r.U64()
+		for r.Remaining() > 0 && r.Err() == nil {
+			r.U64()
+		}
 		if err := r.Done(); err != nil {
 			return titleFailure(fmt.Errorf("account task request: %w", err))
 		}
