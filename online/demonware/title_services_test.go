@@ -4,6 +4,7 @@ package demonware
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -66,6 +67,25 @@ func TestTitlePublisherAndClockNativeRequests(t *testing.T) {
 	}
 	if s.HandleTask(Session{}, 12, 6, nil).ErrorCode == 0 || s.HandleTask(session, 12, 99, nil).ErrorCode == 0 {
 		t.Fatal("invalid identity or unsupported task accepted")
+	}
+}
+
+func TestAccountTaskRequestIsValidatedAndRefused(t *testing.T) {
+	s := titleFixture(t)
+	session := matchIdentity(1, 1)
+	// Live login capture: tag 0x0a followed by one uint64 account ID.
+	request, _ := hex.DecodeString("0a5ddecbba97afb25d")
+	result := s.HandleTask(session, 12, 9, request)
+	if result.ErrorCode != 3 || !errors.Is(result.Reason, ErrAccountTaskUnsupported) {
+		t.Fatalf("account task result: %+v", result)
+	}
+	for _, data := range [][]byte{nil, {10}, request[:len(request)-1], append(append([]byte{}, request...), 0)} {
+		if got := s.HandleTask(session, 12, 9, data); got.ErrorCode == 0 || errors.Is(got.Reason, ErrAccountTaskUnsupported) {
+			t.Fatalf("malformed account task accepted: %+v", got)
+		}
+	}
+	if got := s.HandleTask(Session{}, 12, 9, request); got.ErrorCode == 0 {
+		t.Fatal("account task accepted without identity")
 	}
 }
 

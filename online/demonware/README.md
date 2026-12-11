@@ -14,6 +14,9 @@ The game reaches this server through the runtime's Demonware routes:
 - The two UDP listeners implement native STUN/NAT discovery.
 - Title tasks provide matchmaking (service 21), leaderboards (4), publisher
   files (10/21), server time (12/6), counters (23/1) and mailbox metadata (29/11).
+  Service 12/task 9 (one typed uint64 account ID) is validated but its reply
+  contract is not recovered; the master keeps refusing it without logging a
+  warning.
 
 Player identity still comes from a live PSN master session. This server calls the
 PSN master's `POST /internal/identity` with the session token it already received

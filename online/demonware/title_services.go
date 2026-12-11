@@ -21,6 +21,13 @@ var defaultPublisher embed.FS
 
 var publisherNames = []string{"Config.txt", "Seasons.txt", "Blacklist.txt", "ChallengeRifts.txt"}
 
+// ErrAccountTaskUnsupported marks the native service 12/task 9 request. The
+// client sends one typed uint64 account ID after login and ignores this
+// refusal without retrying. No reply contract has been recovered, so the
+// master validates the request and keeps refusing instead of inventing a
+// result. main.go logs this known optional task at info level.
+var ErrAccountTaskUnsupported = errors.New("service 12 task 9 account task has no recovered reply contract")
+
 type TitleConfig struct {
 	PublisherDir string
 	StateDir     string
@@ -124,6 +131,15 @@ func (s *TitleServices) HandleTask(session Session, service, task uint8, data []
 			return titleFailure(err)
 		}
 		return TaskResult{Records: [][]byte{b}, Total: 1}
+	case service == 12 && task == 9:
+		// Captured native login request: typed uint64 (tag 0x0a) carrying an
+		// account ID. Semantic name and result layout are not recovered.
+		r := NewTaggedReader(data)
+		r.U64()
+		if err := r.Done(); err != nil {
+			return titleFailure(fmt.Errorf("account task request: %w", err))
+		}
+		return titleFailure(ErrAccountTaskUnsupported)
 	case service == 23 && task == 1:
 		return s.Counters.HandleTask(session, data)
 	case service == 29 && task == 11:

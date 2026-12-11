@@ -62,6 +62,11 @@ func run() error {
 	lobby = dw.NewLobbyServer(auth, func(session dw.Session, service, task uint8, payload []byte) dw.TaskResult {
 		result := title.HandleTask(session, service, task, payload)
 		if result.ErrorCode != 0 {
+			if errors.Is(result.Reason, dw.ErrAccountTaskUnsupported) {
+				slog.Info("Demonware optional account task refused", "player", session.Identity.Name,
+					"service", service, "task", task, "request_bytes", len(payload))
+				return result
+			}
 			slog.Warn("Demonware task refused", "player", session.Identity.Name, "service", service, "task", task,
 				"error", result.ErrorCode, "reason", result.Reason, "request_bytes", len(payload))
 		} else if service == 21 && (task == 1 || task == 3 || task == 5) {
