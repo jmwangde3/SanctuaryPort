@@ -248,6 +248,39 @@
             <Line Type="bytes" Address="0x0042e296" Value="6690" Pattern="be 11 00 00 00 48 89 df e8 ?? ?? ?? ?? 85 c0 74 28 41 8b be 38 01 00 00 31 f6 e8 ?? ?? ?? ?? 48 8d bd 00 ff ff ff" At="15"/>
         </PatchList>
     </Metadata>
+    <!-- The Enter Game handler keeps its lobby settings in r15 across the native validation call
+         (seasonal flag at +0x10, season number at +0x1c).
+         A guest carrying a previous season can pass that check and get stuck loading after the
+         game removes them from the party. Keep every native error. On native success, check a
+         two-player seasonal party with the roster locked. The local-player flag is at +0x90 and
+         the hero's season is at +0x138, in rows of 0x1d8 bytes. Only reject when the remote hero
+         confirms the advertised season and the local hero differs. Return the game's existing
+         "seasonal hero required" error (7) before it starts changing worlds. -->
+    <Metadata Title="Diablo III" Name="Reject mismatched seasonal late joins" Note="Shows the game's seasonal hero requirement before entering a seasonal party with an incompatible hero." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+        <Cave Name="late_join_season_guard" Size="183"/>
+        <Target Name="late_join_native_check" Address="0x544e50" Pattern="4c 89 ff e8 0d 00 d6 ff 4c 89 ff e8 f5 44 d6 ff e8 d0 28 e4 ff 41 89 c5 e8 28" At="17" Ref="1" Tail="0"/>
+        <Target Name="late_join_is_host" Address="0x4621d0" Pattern="e8 24 fb d5 ff 85 c0 0f 84 b2 01 00 00 4c 8d" At="1" Ref="1" Tail="0"/>
+        <Target Name="late_join_in_party" Address="0x4651d0" Pattern="e8 e3 5c d6 ff 85 c0 74 12 48 8d 35 1e 35 d1 00 eb 10" At="1" Ref="1" Tail="0"/>
+        <Target Name="late_join_roster_mutex" Address="0x18654b8" Pattern="48 8d 3d b0 fa 3f 01 41 89 d4 41 89 f6 e8 fd ae fa ff 8b 05 07 02 40 01 45 31 ed 85 c0" At="3" Ref="1" Tail="0"/>
+        <Target Name="late_join_lock" Address="0x410910" Pattern="48 8d 3d b0 fa 3f 01 41 89 d4 41 89 f6 e8 fd ae fa ff 8b 05 07 02 40 01 45 31 ed 85 c0" At="14" Ref="1" Tail="0"/>
+        <Target Name="late_join_roster_count" Address="0x1865c20" Pattern="48 8d 3d b0 fa 3f 01 41 89 d4 41 89 f6 e8 fd ae fa ff 8b 05 07 02 40 01 45 31 ed 85 c0" At="20" Ref="1" Tail="0"/>
+        <Target Name="late_join_roster" Address="0x18654c0" Pattern="48 8d 1d 3c fa 3f 01 66 66 66 2e 0f 1f 84 00 00 00 00 00 44 89 e8 44 89" At="3" Ref="1" Tail="0"/>
+        <Target Name="late_join_unlock" Address="0x410920" Pattern="48 8d 3d fc f9 3f 01 e8 5f ae fa ff 44 89 e8 48 83 c4 08 5b 41 5c 41" At="8" Ref="1" Tail="0"/>
+        <PatchList>
+            <Line Type="bytes" Address="0x70257b" Value="e8{rel:late_join_season_guard:0}" Pattern="4c 89 ff e8 0d 00 d6 ff 4c 89 ff e8 f5 44 d6 ff e8 d0 28 e4 ff 41 89 c5 e8 28" At="16"/>
+            <Line Type="bytes" Address="0x177a790" Target="late_join_season_guard" Value="
+                4883ec18 e8{rel:late_join_native_check:0} 85c0 0f85a1000000
+                41837f1001 0f8594000000 418b4f1c 85c9 0f8488000000 890c24
+                e8{rel:late_join_is_host:0} 85c0 757c e8{rel:late_join_in_party:0} 85c0 7473
+                488d3d{rel:late_join_roster_mutex:0} e8{rel:late_join_lock:0} 31c0
+                833d{rel:late_join_roster_count:1}02 7546 8b0c24 488d15{rel:late_join_roster:0}
+                4c8d82d8010000 83ba9000000000 7403 4987d0
+                83ba9000000000 7520 4183b89000000001 7516
+                398a38010000 750e 41398838010000 7405 b807000000
+                89442408 488d3d{rel:late_join_roster_mutex:0} e8{rel:late_join_unlock:0}
+                8b442408 eb02 31c0 4883c418 c3"/>
+        </PatchList>
+    </Metadata>
     <Metadata Title="Diablo III" Name="Quit Game in Main Menu" Note="The main menu gets a Quit entry below More (GitHub #129): the PS4 demo's own Quit item, labelled with the pause menu's translated &quot;Quit&quot;, with the game's own confirmation. Accepting asks the port to close the game the safe way (it waits for an autosave in progress). Import Save, which needs PlayStation Network and warns that it erases every hero, leaves the menu." Author="SanctuaryPort" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
         <PatchList>
             <!-- The menu items' visibility switch: Import Save (20) hidden; the demo's Quit (22) takes Import
